@@ -1891,9 +1891,9 @@
         document.addEventListener('DOMContentLoaded', function() {
             document.querySelectorAll('.local-time').forEach(function(el) {
                 var d = new Date(el.dataset.utc);
-                el.textContent = d.toLocaleTimeString('en-US', {
-                    hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
-                });
+                var opts = { hour: 'numeric', minute: '2-digit' };
+                if (!el.dataset.noTz) opts.timeZoneName = 'short';
+                el.textContent = d.toLocaleTimeString('en-US', opts);
             });
         });
     </script>

@@ -51,9 +51,9 @@
                             <%= set_list.name %>
                             <% if set_list.start_time.present? %>
                                 <span style="font-weight: normal; color: #718096; font-size: 0.9em;">
-                                    - <span class="local-time" data-utc="<%= set_list.start_time.utc.iso8601 %>"><%= set_list.start_time.utc.strftime('%I:%M %p UTC') %></span>
+                                    - <span class="local-time" data-no-tz="true" data-utc="<%= set_list.start_time.utc.iso8601 %>"><%= set_list.start_time.utc.strftime('%I:%M %p UTC') %></span>
                                     <% if set_list.end_time.present? %>
-                                        - <span class="local-time" data-utc="<%= set_list.end_time.utc.iso8601 %>"><%= set_list.end_time.utc.strftime('%I:%M %p UTC') %></span>
+                                        - <span class="local-time" data-no-tz="true" data-utc="<%= set_list.end_time.utc.iso8601 %>"><%= set_list.end_time.utc.strftime('%I:%M %p UTC') %></span>
                                     <% end %>
                                 </span>
                             <% end %>

@@ -17,9 +17,9 @@
             <% end %>
             <% if !gig.private_event && gig.start_time %>
                 <span class="gig-name-time">
-                    <span class="local-time" data-utc="<%= gig.start_time.utc.iso8601 %>"><%= gig.start_time.utc.strftime('%-I:%M %p UTC') %></span>
+                    <span class="local-time" data-no-tz="true" data-utc="<%= gig.start_time.utc.iso8601 %>"><%= gig.start_time.utc.strftime('%-I:%M %p UTC') %></span>
                     <% if gig.end_time %>
-                        &ndash; <span class="local-time" data-utc="<%= gig.end_time.utc.iso8601 %>"><%= gig.end_time.utc.strftime('%-I:%M %p UTC') %></span>
+                        &ndash; <span class="local-time" data-no-tz="true" data-utc="<%= gig.end_time.utc.iso8601 %>"><%= gig.end_time.utc.strftime('%-I:%M %p UTC') %></span>
                     <% end %>
                 </span>
             <% end %>
