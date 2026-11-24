@@ -123,7 +123,7 @@ Or via `require_api_auth` halt:
 { "error": "Failed to fetch gigs" }
 ```
 
-Use a human-readable, static message. Avoid exposing `exception.message` to API clients in 500 responses. Note that `get '/api/lookup_song'` in `lib/routes/api.rb` is a known exception where `e.message` is included in the response for debugging purposes.
+Use a human-readable, static message. Avoid exposing `exception.message` to API clients in 500 responses.
 
 ### 3.6 Success Responses
 

@@ -40,6 +40,7 @@ require_relative 'lib/models/song_vote'
 
 # Load services
 require_relative 'lib/services/google_calendar_service'
+require_relative 'lib/services/song_metadata_service'
 require_relative 'lib/services/error_handler'
 
 # Load helpers

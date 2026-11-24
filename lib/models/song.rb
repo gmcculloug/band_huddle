@@ -47,6 +47,12 @@ class Song < ActiveRecord::Base
     song
   end
 
+  # Look up metadata (BPM, duration, album, year, genre) from external music
+  # databases. Results are advisory: callers fill blank fields only.
+  def self.lookup_metadata(title:, artist: nil)
+    SongMetadataService.new(title: title, artist: artist).search
+  end
+
   # Practice state methods for band-specific practice management
   def practice_for_band?(band)
     song_band = SongBand.find_by_song_and_band(self, band)

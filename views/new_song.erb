@@ -1,3 +1,5 @@
+<link rel="stylesheet" href="/song_lookup.css">
+
 <h2>➕ Add Song</h2>
 
 <%= erb :_errors %>
@@ -13,6 +15,12 @@
         <label for="song_artist">Artist *</label>
         <input type="text" id="song_artist" name="song[artist]" required>
     </div>
+
+    <div class="lookup-toolbar">
+        <button type="button" class="lookup-btn" data-song-lookup>🔎 Look up metadata</button>
+        <span class="lookup-hint">Fills empty fields from public music databases — works best with title and artist.</span>
+    </div>
+    <div class="lookup-status" data-lookup-status role="status" aria-live="polite"></div>
 
     <div style="margin-bottom: 20px; padding: 15px; background: #e6fffa; border-radius: 8px; border-left: 4px solid #38a169;">
         <p style="margin: 0; color: #2f855a; font-weight: 500;">
@@ -124,3 +132,5 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 });
 </script>
+
+<script nonce="<%= csp_nonce %>" src="/song_lookup.js"></script>

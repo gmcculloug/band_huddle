@@ -1,3 +1,5 @@
+<link rel="stylesheet" href="/song_lookup.css">
+
 <h2><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: -3px; margin-right: 8px;"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="16"></line><line x1="8" y1="12" x2="16" y2="12"></line></svg>Add New Song Catalog</h2>
 
 <%= erb :_errors %>
@@ -26,6 +28,12 @@
             <input type="text" id="song_catalog_album" name="song_catalog[album]" placeholder="Album name">
         </div>
     </div>
+
+    <div class="lookup-toolbar">
+        <button type="button" class="lookup-btn" data-song-lookup>🔎 Look up metadata</button>
+        <span class="lookup-hint">Fills empty fields from public music databases — works best with title and artist.</span>
+    </div>
+    <div class="lookup-status" data-lookup-status role="status" aria-live="polite"></div>
 
     <div style="display: grid; grid-template-columns: 1fr; gap: 20px;">
         <style>
@@ -128,121 +136,6 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 });
 
-async function lookupSongData() {
-    const titleInput = document.getElementById('song_catalog_title');
-    const artistInput = document.getElementById('song_catalog_artist');
-    const keyInput = document.getElementById('song_catalog_key');
-    const tempoInput = document.getElementById('song_catalog_tempo');
-    const durationInput = document.getElementById('song_catalog_duration');
-    const lookupBtn = document.getElementById('lookup-btn');
-    
-    const title = titleInput.value.trim();
-    const artist = artistInput.value.trim();
-    
-    if (!title) {
-        alert('Please enter a song title first');
-        titleInput.focus();
-        return;
-    }
-    
-    // Show loading state
-    const originalText = lookupBtn.innerHTML;
-    lookupBtn.innerHTML = '⏳ Looking up...';
-    lookupBtn.disabled = true;
-    
-    try {
-        const params = new URLSearchParams();
-        params.append('title', title);
-        if (artist) {
-            params.append('artist', artist);
-        }
-        
-        const response = await fetch(`/api/lookup_song?${params}`);
-        const result = await response.json();
-        
-        if (result.success && result.data) {
-            const data = result.data;
-            let fieldsUpdated = [];
-            
-            // Update artist if found and current field is empty
-            if (data.artist && !artistInput.value.trim()) {
-                artistInput.value = data.artist;
-                fieldsUpdated.push('artist');
-            }
-            
-            // Update key if found and current field is empty
-            if (data.key && !keyInput.value) {
-                keyInput.value = data.key;
-                fieldsUpdated.push('key');
-
-                // Also update original key if it's empty
-                const originalKeyInput = document.getElementById('song_catalog_original_key');
-                if (!originalKeyInput.value) {
-                    originalKeyInput.value = data.key;
-                }
-            }
-            
-            // Update tempo if found and current field is empty
-            if (data.tempo && !tempoInput.value) {
-                tempoInput.value = data.tempo;
-                fieldsUpdated.push('tempo');
-            }
-            
-            // Update duration if found and current field is empty
-            if (data.duration && !durationInput.value) {
-                durationInput.value = data.duration;
-                fieldsUpdated.push('duration');
-            }
-            
-            if (fieldsUpdated.length > 0) {
-                showMessage(`Found and updated: ${fieldsUpdated.join(', ')}`, 'success');
-            } else {
-                showMessage('Song found but no new data to update (fields already filled)', 'info');
-            }
-        } else {
-            showMessage(`${result.error || 'Song not found on songbpm.com'}`, 'error');
-        }
-    } catch (error) {
-        console.error('Lookup error:', error);
-        showMessage('Network error during lookup', 'error');
-    } finally {
-        // Restore button state
-        lookupBtn.innerHTML = originalText;
-        lookupBtn.disabled = false;
-    }
-}
-
-function showMessage(text, type) {
-    // Remove any existing message
-    const existingMessage = document.getElementById('lookup-message');
-    if (existingMessage) {
-        existingMessage.remove();
-    }
-    
-    // Create new message
-    const message = document.createElement('div');
-    message.id = 'lookup-message';
-    message.style.cssText = `
-        margin: 10px 0;
-        padding: 10px 15px;
-        border-radius: 8px;
-        font-size: 0.9rem;
-        font-weight: 500;
-        ${type === 'success' ? 'background: #c6f6d5; color: #2f855a; border-left: 4px solid #38a169;' : ''}
-        ${type === 'error' ? 'background: #fed7d7; color: #c53030; border-left: 4px solid #e53e3e;' : ''}
-        ${type === 'info' ? 'background: #bee3f8; color: #2b6cb0; border-left: 4px solid #3182ce;' : ''}
-    `;
-    message.textContent = text;
-    
-    // Insert after the lookup button
-    const lookupBtn = document.getElementById('lookup-btn');
-    lookupBtn.parentNode.parentNode.insertAdjacentElement('afterend', message);
-    
-    // Auto-remove after 5 seconds
-    setTimeout(() => {
-        if (message.parentNode) {
-            message.remove();
-        }
-    }, 5000);
-}
 </script>
+
+<script nonce="<%= csp_nonce %>" src="/song_lookup.js"></script>

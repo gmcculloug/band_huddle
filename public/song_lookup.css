@@ -1,0 +1,99 @@
+.lookup-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin: -8px 0 20px;
+}
+
+.lookup-btn {
+    background: #667eea;
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 9px 16px;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.lookup-btn:hover:not(:disabled) {
+    background: #5a67d8;
+    transform: translateY(-1px);
+}
+
+.lookup-btn:disabled {
+    background: #a0aec0;
+    cursor: wait;
+    transform: none;
+}
+
+.lookup-hint {
+    color: #718096;
+    font-size: 0.85rem;
+}
+
+.lookup-status {
+    margin: 0 0 20px;
+    font-size: 0.9rem;
+    line-height: 1.5;
+}
+
+.lookup-status:empty {
+    margin: 0;
+}
+
+.lookup-status-success,
+.lookup-status-error,
+.lookup-status-info {
+    padding: 10px 15px;
+    border-left: 4px solid;
+    border-radius: 8px;
+}
+
+.lookup-status-success {
+    background: #c6f6d5;
+    color: #2f855a;
+    border-left-color: #38a169;
+}
+
+.lookup-status-error {
+    background: #fed7d7;
+    color: #c53030;
+    border-left-color: #e53e3e;
+}
+
+.lookup-status-info {
+    background: #bee3f8;
+    color: #2b6cb0;
+    border-left-color: #3182ce;
+}
+
+.lookup-alternatives {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.lookup-alternatives-label {
+    font-weight: 600;
+}
+
+.lookup-alternative {
+    background: #fff;
+    color: #2d3748;
+    border: 1px solid #cbd5e0;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 0.85rem;
+    cursor: pointer;
+    text-align: left;
+}
+
+.lookup-alternative:hover {
+    border-color: #667eea;
+    color: #5a67d8;
+}

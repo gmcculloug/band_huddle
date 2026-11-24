@@ -181,6 +181,22 @@ RSpec.describe 'Songs API', type: :request do
       expect(last_response.body).to include('artist')
       expect(last_response.body).to include('key')
       expect(last_response.body).to include(band.name)
+      expect(last_response.body).to include('data-song-lookup')
+      expect(last_response.body).to include('/song_lookup.js')
+    end
+  end
+
+  describe 'GET /song_catalogs/new' do
+    it 'displays the new song catalog form with metadata lookup' do
+      login_as(user, band)
+
+      get '/song_catalogs/new'
+
+      expect(last_response).to be_ok
+      expect(last_response.body).to include('Add New Song Catalog')
+      expect(last_response.body).to include('data-song-lookup')
+      expect(last_response.body).to include('/song_lookup.js')
+      expect(last_response.body).not_to include('lookupSongData')
     end
   end
 

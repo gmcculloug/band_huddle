@@ -65,6 +65,74 @@ RSpec.describe 'API Endpoints', type: :request do
   end
 
 
+  describe 'GET /api/lookup_song' do
+    let(:user) { create(:user) }
+    let(:band) { create(:band, owner: user) }
+    let(:candidate) do
+      {
+        title: 'Billie Jean',
+        artist: 'Michael Jackson',
+        album: 'Thriller',
+        year: 1982,
+        genre: 'Pop',
+        duration: '4:53',
+        tempo: 117,
+        key: nil,
+        sources: %w[itunes deezer],
+        score: 80
+      }
+    end
+
+    before do
+      login_as(user, band)
+      SongMetadataService.clear_cache!
+    end
+
+    it 'returns candidates when the lookup succeeds' do
+      allow_any_instance_of(SongMetadataService).to receive(:search)
+        .and_return(candidates: [candidate], failures: [])
+
+      get '/api/lookup_song', title: 'Billie Jean', artist: 'Michael Jackson'
+
+      expect(last_response).to be_ok
+      expect(last_response.content_type).to include('application/json')
+      body = JSON.parse(last_response.body)
+      expect(body['candidates'].first).to include('tempo' => 117, 'duration' => '4:53', 'album' => 'Thriller')
+    end
+
+    it 'returns 400 when the title is missing' do
+      get '/api/lookup_song', artist: 'Michael Jackson'
+
+      expect(last_response.status).to eq(400)
+      expect(JSON.parse(last_response.body)['error']).to match(/title/i)
+    end
+
+    it 'returns 404 when nothing matches' do
+      allow_any_instance_of(SongMetadataService).to receive(:search)
+        .and_return(candidates: [], failures: [])
+
+      get '/api/lookup_song', title: 'Nonexistent Song'
+
+      expect(last_response.status).to eq(404)
+    end
+
+    it 'returns 502 when a provider fails and nothing is found' do
+      allow_any_instance_of(SongMetadataService).to receive(:search)
+        .and_return(candidates: [], failures: ['deezer', 'itunes'])
+
+      get '/api/lookup_song', title: 'Billie Jean'
+
+      expect(last_response.status).to eq(502)
+    end
+
+    it 'requires login' do
+      clear_cookies
+      get '/api/lookup_song', title: 'Billie Jean'
+
+      expect(last_response).to be_redirect
+    end
+  end
+
   describe 'GET /' do
     it 'redirects to create first band when no bands exist' do
       user = create(:user)
