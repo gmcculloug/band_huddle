@@ -1,8 +1,12 @@
 /**
  * "Look up metadata" support for the Add Song and Add Song Catalog forms.
  *
- * Fills empty fields only: the user's own entries are never overwritten.
- * Musical key is not supplied by the key-less providers, so it is left alone.
+ * Overwrites the metadata fields with the best match, so stale or guessed
+ * values do not survive a lookup. Artist and album are also cleared when the
+ * match has no value for them, which keeps a previous lookup from leaving a
+ * stale name behind. The title is left alone because it is the search key.
+ * Musical key is not supplied by the key-less providers, so it is left alone
+ * too.
  */
 (function () {
   'use strict';
@@ -17,6 +21,10 @@
     { name: 'duration', label: 'Duration' },
     { name: 'tempo', label: 'BPM' }
   ];
+
+  // Fields that are reset unconditionally: no provider value means blank, not
+  // "keep whatever is there".
+  var ALWAYS_RESET = { artist: true, album: true };
 
   var SOURCE_NAMES = { itunes: 'iTunes', deezer: 'Deezer' };
 
@@ -47,27 +55,57 @@
     status.className = 'lookup-status';
   }
 
-  function fillIfEmpty(input, value) {
-    if (!input || value === null || value === undefined) return false;
-    if (String(value).trim() === '') return false;
-    if (input.value.trim() !== '') return false;
+  // Returns 'filled' when the field was empty, 'replaced' when it already had
+  // a different value, and null when the field already matched or the provider
+  // had nothing to offer.
+  function applyValue(input, value) {
+    if (!input || value === null || value === undefined) return null;
+    if (String(value).trim() === '') return null;
+
+    var previous = input.value.trim();
+    if (previous === String(value).trim()) return null;
 
     input.value = value;
+    notify(input);
+
+    return previous === '' ? 'filled' : 'replaced';
+  }
+
+  function clearValue(input) {
+    input.value = '';
+    notify(input);
+  }
+
+  function notify(input) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
   }
 
   function applyCandidate(form, candidate) {
     var filled = [];
+    var replaced = [];
+    var cleared = [];
 
     FIELDS.forEach(function (field) {
-      if (fillIfEmpty(inputFor(form, field.name), candidate[field.name])) {
-        filled.push(field.label);
+      var input = inputFor(form, field.name);
+      var value = candidate[field.name];
+      var hasValue = value !== null && value !== undefined && String(value).trim() !== '';
+
+      if (!hasValue) {
+        if (ALWAYS_RESET[field.name] && input && input.value.trim() !== '') {
+          clearValue(input);
+          cleared.push(field.label);
+        }
+        return;
       }
+
+      var outcome = applyValue(input, value);
+
+      if (outcome === 'filled') filled.push(field.label);
+      if (outcome === 'replaced') replaced.push(field.label);
     });
 
-    return filled;
+    return { filled: filled, replaced: replaced, cleared: cleared };
   }
 
   function describeCandidate(candidate) {
@@ -95,7 +133,9 @@
       button.className = 'lookup-alternative';
       button.textContent = describeCandidate(candidate);
       button.addEventListener('click', function () {
-        applyAndReport(form, candidate);
+        // Keep the other options available so the user can try another match.
+        var others = candidates.filter(function (other) { return other !== candidate; });
+        applyAndReport(form, candidate, others);
       });
       wrapper.appendChild(button);
     });
@@ -104,14 +144,23 @@
   }
 
   function reportCandidate(form, candidate, remaining) {
-    var filled = applyCandidate(form, candidate);
-    var message;
+    var applied = applyCandidate(form, candidate);
+    var sources = describeSources(candidate.sources);
+    var parts = ['Applied ' + describeCandidate(candidate) + '.'];
 
-    if (filled.length > 0) {
-      message = 'Filled from ' + describeSources(candidate.sources) + ': ' + filled.join(', ') + '.';
-    } else {
-      message = 'Song found, but every available field is already filled.';
+    if (applied.filled.length > 0) {
+      parts.push('Filled from ' + sources + ': ' + applied.filled.join(', ') + '.');
     }
+    if (applied.replaced.length > 0) {
+      parts.push('Replaced from ' + sources + ': ' + applied.replaced.join(', ') + '.');
+    }
+    if (applied.cleared.length > 0) {
+      parts.push('Cleared (no value available): ' + applied.cleared.join(', ') + '.');
+    }
+
+    var message = parts.length > 0
+      ? parts.join(' ')
+      : 'Song found, but the form already matches it.';
 
     message += ' Key is not available from this lookup — enter it manually.';
 

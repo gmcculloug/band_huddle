@@ -10,8 +10,9 @@ require 'uri'
 # example GetSongBPM, which requires an API key) means adding one more
 # candidate source here and calling #normalize_key on its output.
 #
-# Results are advisory only: callers should fill empty form fields and never
-# overwrite values the user has already typed.
+# Results are advisory only: they are the best match the providers returned,
+# so callers may overwrite existing metadata fields with them. The title and
+# musical key are never changed.
 class SongMetadataService
   DEEZER_SEARCH_URL = 'https://api.deezer.com/search'.freeze
   DEEZER_TRACK_URL = 'https://api.deezer.com/track'.freeze
