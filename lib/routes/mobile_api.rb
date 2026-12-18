@@ -89,10 +89,21 @@ class Routes::MobileAPI < Sinatra::Base
       return { error: 'Username and password are required' }.to_json
     end
 
+    client_ip = request.ip
+
+    if (retry_secs = LoginAttempt.retry_after(username, client_ip))
+      status 429
+      response.headers['Retry-After'] = retry_secs.to_s
+      return { success: false, error: 'Too many login attempts. Please try again later.' }.to_json
+    end
+
     # Find user
     user = User.where('LOWER(username) = ?', username.downcase).first
 
     if user && user.authenticate(password)
+      LoginAttempt.record!(username: username, ip_address: client_ip,
+                           user_agent: request.user_agent, successful: true)
+
       # Prepare device info for JWT
       device_info = {
         device_type: params[:device_type] || 'mobile',
@@ -140,6 +151,8 @@ class Routes::MobileAPI < Sinatra::Base
         data: response_data
       }.to_json
     else
+      LoginAttempt.record!(username: username, ip_address: client_ip,
+                           user_agent: request.user_agent, successful: false)
       status 401
       { success: false, error: 'Invalid username or password' }.to_json
     end

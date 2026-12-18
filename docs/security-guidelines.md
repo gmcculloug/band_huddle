@@ -146,15 +146,23 @@ allowed_band_ids = current_user.bands.where(id: provided_band_ids).pluck(:id)
 
 ## 8. Account Lockout
 
-The database schema includes lockout fields on the `users` table:
-- `failed_attempts_count` (integer, default 0, not null)
-- `last_failed_attempt_at` (timestamp)
-- `locked_at` (timestamp)
-- Indexed: `index_users_on_locked_at`, `index_users_on_username_and_locked_at`
+Login throttling is DB-backed via the `LoginAttempt` model (`login_attempts` table). On every attempt against `POST /login`, `POST /api/auth/login`, and `POST /api/mobile/auth/token`:
 
-The `login_attempts` table tracks login attempts with `ip_address`, `user_agent`, `username`, `successful`, and `attempted_at`. Note: `login_attempts` has no `user_id` foreign key; lookups are by `username`.
+1. Check `LoginAttempt.retry_after(params[:username], request.ip)` **before** authenticating. If it returns seconds, respond **429** with a `Retry-After` header — JSON error for the API routes, the login page with an error for the web route.
+2. Record the outcome with `LoginAttempt.record!` after authenticating, on both success and failure.
 
-When implementing or extending lockout logic, use these existing columns. Check `locked_at` before authenticating and increment `failed_attempts_count` on failure.
+Limits (constants on `LoginAttempt`, window-based — failures age out, nothing is permanently locked):
+
+- `MAX_FAILURES_PER_USERNAME = 8` failures per (username, IP) pair per 15-minute window
+- `MAX_FAILURES_PER_IP = 20` failures per IP across all usernames per 15-minute window — blunts username spraying
+
+Notes:
+
+- Usernames are stored downcased; throttle checks use the downcased param, matching the case-insensitive user lookup.
+- Successful attempts are recorded (audit trail) but do not count toward limits.
+- Rows older than 24 hours are pruned opportunistically (5% chance per recorded attempt) — the app has no background jobs.
+- The `users` table lockout columns (`failed_attempts_count`, `last_failed_attempt_at`, `locked_at`) remain unused. Per-window throttling was chosen over hard account lockout to avoid attacker-induced lockout DoS on legitimate users. Prefer `LoginAttempt` over those columns unless permanent lockout becomes a requirement.
+- Specs reset state via `LoginAttempt.delete_all` in the global `before(:each)` teardown (see docs/testing-guidelines.md).
 
 ## 9. Test-Mode Safety
 

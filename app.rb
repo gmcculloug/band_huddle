@@ -38,6 +38,7 @@ require_relative 'lib/models/practice_availability'
 require_relative 'lib/models/song_recommendation'
 require_relative 'lib/models/song_vote'
 require_relative 'lib/models/refresh_token'
+require_relative 'lib/models/login_attempt'
 
 # Load services
 require_relative 'lib/services/google_calendar_service'

@@ -19,13 +19,26 @@ class Routes::Authentication < Sinatra::Base
   end
 
   post '/login' do
+    client_ip = request.ip
+
+    if (retry_secs = LoginAttempt.retry_after(params[:username], client_ip))
+      status 429
+      response.headers['Retry-After'] = retry_secs.to_s
+      @error = "Too many login attempts. Please try again in a few minutes."
+      return erb :login, layout: :layout
+    end
+
     user = User.where('LOWER(username) = ?', params[:username].downcase).first
 
     if user && user.authenticate(params[:password])
+      LoginAttempt.record!(username: params[:username], ip_address: client_ip,
+                           user_agent: request.user_agent, successful: true)
       session[:user_id] = user.id
       restore_or_select_band_for_user(user)
       redirect '/gigs'
     else
+      LoginAttempt.record!(username: params[:username], ip_address: client_ip,
+                           user_agent: request.user_agent, successful: false)
       @error = "Invalid username or password"
       erb :login, layout: :layout
     end
@@ -79,9 +92,19 @@ class Routes::Authentication < Sinatra::Base
   post '/api/auth/login' do
     content_type :json
 
+    client_ip = request.ip
+
+    if (retry_secs = LoginAttempt.retry_after(params[:username], client_ip))
+      status 429
+      response.headers['Retry-After'] = retry_secs.to_s
+      return { success: false, error: 'Too many login attempts. Please try again later.' }.to_json
+    end
+
     user = User.where('LOWER(username) = ?', params[:username].downcase).first
 
     if user && user.authenticate(params[:password])
+      LoginAttempt.record!(username: params[:username], ip_address: client_ip,
+                           user_agent: request.user_agent, successful: true)
       session[:user_id] = user.id
       selected_band = restore_or_select_band_for_user(user)
 
@@ -109,6 +132,8 @@ class Routes::Authentication < Sinatra::Base
         }
       }.to_json
     else
+      LoginAttempt.record!(username: params[:username], ip_address: client_ip,
+                           user_agent: request.user_agent, successful: false)
       status 401
       { success: false, error: "Invalid username or password" }.to_json
     end

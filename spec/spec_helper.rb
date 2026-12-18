@@ -99,6 +99,11 @@ RSpec.configure do |config|
     # Clear in proper order to respect foreign key constraints
     # Only clear tables that exist
     begin
+      LoginAttempt.delete_all
+    rescue ActiveRecord::StatementInvalid
+      # LoginAttempt table doesn't exist in test DB, skip
+    end
+    begin
       GoogleCalendarEvent.delete_all
     rescue ActiveRecord::StatementInvalid
       # Table doesn't exist in test DB, skip
