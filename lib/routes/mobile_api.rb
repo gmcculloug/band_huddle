@@ -41,6 +41,38 @@ class Routes::MobileAPI < Sinatra::Base
     end
   end
 
+  # Mobile band context is client-held state, not a server session: the client
+  # stores the current band and sends band_id explicitly (query string or JSON
+  # body). A band_id outside the user's membership halts with a JSON 403
+  # instead of silently scoping queries to nothing. Without band_id, fall back
+  # to the session band (cookie-based clients), then the user's last selected
+  # band, then their first band — the same band POST /api/mobile/auth/token
+  # reports as current_band.
+  def current_band
+    @mobile_current_band ||= begin
+      return nil unless logged_in?
+
+      if params[:band_id].present?
+        band = current_user.bands.find_by(id: params[:band_id])
+
+        unless band
+          content_type :json
+          halt 403, { error: 'Access denied to this band' }.to_json
+        end
+
+        band
+      else
+        fallback = super
+
+        if fallback.nil? && current_user.last_selected_band && current_user.bands.include?(current_user.last_selected_band)
+          fallback = current_user.last_selected_band
+        end
+
+        fallback || current_user.bands.first
+      end
+    end
+  end
+
   # ============================================================================
   # MOBILE JWT AUTHENTICATION API
   # ============================================================================
@@ -486,7 +518,7 @@ class Routes::MobileAPI < Sinatra::Base
 
       songs_data = songs.map do |song|
         # Get practice state for current band
-        songs_band = song.songs_bands.find { |sb| sb.band_id == current_band&.id }
+        songs_band = song.song_bands.find { |sb| sb.band_id == current_band&.id }
 
         {
           id: song.id,
@@ -534,7 +566,7 @@ class Routes::MobileAPI < Sinatra::Base
       song = filter_by_current_band(Song).find(params[:id])
 
       # Get practice state for current band
-      songs_band = song.songs_bands.find { |sb| sb.band_id == current_band&.id }
+      songs_band = song.song_bands.find { |sb| sb.band_id == current_band&.id }
 
       song_data = {
         id: song.id,

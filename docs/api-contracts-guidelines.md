@@ -30,6 +30,12 @@ Authorization: Bearer <access_token>
 - Access tokens expire in 1 hour (configurable via `JWT_ACCESS_TOKEN_EXPIRY`). Refresh tokens expire in 30 days (`JWT_REFRESH_TOKEN_EXPIRY`).
 - The `user_from_jwt_token` helper in `ApplicationHelpers` extracts the user transparently; `current_user` works for both session and JWT flows.
 
+### Request bodies and band selection
+
+- All `/api/mobile/*` POST/PUT endpoints accept both `application/json` and form-encoded request bodies. Route path params and query string values take precedence over JSON body values. Malformed JSON is rejected with `400 {"error": "Invalid JSON body"}`.
+- Mobile clients hold band state client-side and send `band_id` (query string or JSON body) on data requests. A `band_id` outside the user's membership returns `403 {"error": "Access denied to this band"}`.
+- Without `band_id`, the server resolves the band from the session (cookie-based clients), then the user's last selected band, then their first band — the same band `POST /api/mobile/auth/token` reports as `current_band`.
+
 ## 3. Session API Authentication
 
 Session-based auth endpoints live under `/api/auth/*`:
@@ -202,6 +208,7 @@ All data access must be scoped to the current band using `filter_by_current_band
 - Never query models without band scoping in API routes.
 - Always check `current_band` presence before querying; return 400 with `"No band selected"` if nil.
 - For mobile create endpoints, use `current_band.gigs.build(...)` to auto-associate.
+- On mobile endpoints, the current band resolves from an explicit `band_id` request param first (see Section 2); a non-member `band_id` must return 403, not an empty 200.
 
 ## 11. Backward Compatibility
 

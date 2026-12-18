@@ -125,4 +125,73 @@ RSpec.describe 'Mobile API', type: :request do
       expect(body['user']['id']).to eq(user.id)
     end
   end
+
+  describe 'band context' do
+    let(:user) { create(:user) }
+    let!(:band) { create(:band, owner: user) }
+    let(:other_band) { create(:band) }
+
+    it 'scopes data to the band_id supplied by a JWT-only client' do
+      create(:gig, band: band, name: 'My band gig')
+      create(:gig, band: other_band, name: 'Their gig')
+
+      clear_cookies
+      get '/api/mobile/gigs', { band_id: band.id }, jwt_headers(user)
+
+      expect(last_response.status).to eq(200)
+      names = JSON.parse(last_response.body)['data'].map { |g| g['name'] }
+      expect(names).to eq(['My band gig'])
+    end
+
+    it 'returns 403 for a band the user does not belong to' do
+      get '/api/mobile/gigs', { band_id: other_band.id }, jwt_headers(user)
+
+      expect(last_response.status).to eq(403)
+      expect(JSON.parse(last_response.body)['error']).to eq('Access denied to this band')
+    end
+
+    it 'defaults to the last selected band when no band_id is sent' do
+      second_band = create(:band, owner: user)
+      create(:gig, band: band, name: 'First band gig')
+      create(:gig, band: second_band, name: 'Second band gig')
+      user.update!(last_selected_band: second_band)
+
+      clear_cookies
+      get '/api/mobile/gigs', {}, jwt_headers(user)
+
+      names = JSON.parse(last_response.body)['data'].map { |g| g['name'] }
+      expect(names).to eq(['Second band gig'])
+    end
+
+    it 'accepts band_id in a JSON body for mutations' do
+      post '/api/mobile/gigs',
+           JSON.generate({ name: 'JSON Gig', performance_date: '2026-07-04', band_id: band.id }),
+           jwt_headers(user).merge('CONTENT_TYPE' => 'application/json')
+
+      expect(last_response.status).to eq(200)
+      expect(JSON.parse(last_response.body)['success']).to be true
+      expect(Gig.find_by(name: 'JSON Gig').band).to eq(band)
+    end
+
+    it 'never leaks another band\'s songs through a band_id mixup' do
+      secret_song = create(:song, title: 'Their secret song')
+      other_band.songs << secret_song
+      our_song = create(:song, title: 'Our song')
+      band.songs << our_song
+
+      get '/api/mobile/songs', { band_id: band.id }, jwt_headers(user)
+
+      titles = JSON.parse(last_response.body)['data'].map { |s| s['title'] }
+      expect(titles).to eq(['Our song'])
+    end
+
+    it 'returns 400 from sync endpoints when the user has no bands' do
+      lonely = create(:user)
+
+      get '/api/mobile/sync/manifest', {}, jwt_headers(lonely)
+
+      expect(last_response.status).to eq(400)
+      expect(JSON.parse(last_response.body)['error']).to eq('No band selected')
+    end
+  end
 end
