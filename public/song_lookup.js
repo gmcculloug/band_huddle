@@ -1,12 +1,12 @@
 /**
  * "Look up metadata" support for the Add Song and Add Song Catalog forms.
  *
- * Overwrites the metadata fields with the best match, so stale or guessed
- * values do not survive a lookup. Artist and album are also cleared when the
- * match has no value for them, which keeps a previous lookup from leaving a
- * stale name behind. The title is left alone because it is the search key.
- * Musical key is not supplied by the key-less providers, so it is left alone
- * too.
+ * Overwrites the metadata fields — including the title and artist — with the
+ * best match, so stale or guessed values do not survive a lookup and the form
+ * ends up with the provider's canonical names. Artist and album are also
+ * cleared when the match has no value for them, which keeps a previous lookup
+ * from leaving a stale name behind. Musical key is not supplied by the
+ * key-less providers, so it is left alone too.
  */
 (function () {
   'use strict';
@@ -14,6 +14,7 @@
   var LOOKUP_URL = '/api/lookup_song';
   var REQUEST_TIMEOUT_MS = 10000;
   var FIELDS = [
+    { name: 'title', label: 'Title' },
     { name: 'artist', label: 'Artist' },
     { name: 'album', label: 'Album' },
     { name: 'year', label: 'Year' },

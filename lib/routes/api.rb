@@ -28,7 +28,8 @@ class Routes::Api < Sinatra::Base
   end
 
   # Metadata lookup for the "Add Song" / "Add Song Catalog" forms.
-  # Key-less providers only: returns tempo, duration, album, year and genre.
+  # Key-less providers only: returns title, artist, tempo, duration, album,
+  # year and genre.
   get '/api/lookup_song' do
     require_login
     content_type :json

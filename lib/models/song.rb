@@ -47,8 +47,9 @@ class Song < ActiveRecord::Base
     song
   end
 
-  # Look up metadata (BPM, duration, album, year, genre) from external music
-  # databases. Results are advisory: callers fill blank fields only.
+  # Look up metadata (title, artist, BPM, duration, album, year, genre) from
+  # external music databases. Results are advisory: the Add Song forms
+  # overwrite their fields with the best match, but never the musical key.
   def self.lookup_metadata(title:, artist: nil)
     SongMetadataService.new(title: title, artist: artist).search
   end
