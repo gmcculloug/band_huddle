@@ -13,7 +13,7 @@ Band Huddle exposes two distinct API surfaces. Every new endpoint must belong to
 
 - Place session-based endpoints in `lib/routes/api.rb` (or `lib/routes/authentication.rb` for `/api/auth/*` session endpoints).
 - Place JWT endpoints in `lib/routes/mobile_api.rb`.
-- Prefer not mixing auth mechanisms within a single route file. Note: `mobile_api.rb` currently uses `require_login` for most routes and `require_api_auth` only for `GET /api/mobile/auth/validate`. New endpoints in `mobile_api.rb` should use `require_login` to be consistent with existing routes; reserve `require_api_auth` for routes that must reject unauthenticated callers with a JSON 401 rather than a redirect.
+- Prefer not mixing auth mechanisms within a single route file. All data routes in `mobile_api.rb` use `require_api_auth`: unauthenticated callers get a 401 JSON body, which is what a native client needs. Never use `require_login` in `mobile_api.rb` — it redirects to `/login` (HTML), which native HTTP clients cannot handle.
 - `require_login` redirects unauthenticated users to `/login` (suitable for web). `require_api_auth` halts with a 401 JSON body (suitable for API clients). Choose the correct one based on the required behavior.
 
 ## 2. Authentication Headers (Mobile JWT)

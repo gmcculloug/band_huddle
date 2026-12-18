@@ -59,7 +59,7 @@ There are two distinct API surfaces that must never be mixed:
 | Surface | Files | Auth guard | Response shape |
 |---|---|---|---|
 | Session API | `lib/routes/api.rb`, `lib/routes/authentication.rb` | `require_login` | Bare array/object for GETs; `{ success:, data: }` for mutations |
-| Mobile JWT API | `lib/routes/mobile_api.rb` | `require_login` (most routes) | `{ data:, meta: }` wrapper always |
+| Mobile JWT API | `lib/routes/mobile_api.rb` | `require_api_auth` | `{ data:, meta: }` wrapper always |
 
 New endpoints go in the correct file. Do not add mobile-style `data`/`meta` wrappers to session API responses.
 

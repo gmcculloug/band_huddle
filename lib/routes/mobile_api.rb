@@ -10,6 +10,10 @@ class Routes::MobileAPI < Sinatra::Base
 
   helpers ApplicationHelpers
 
+  # Mobile routes serve native clients (iOS/Android), not browsers: they must
+  # reject unauthenticated callers with a JSON 401 (require_api_auth), never
+  # the require_login redirect to the HTML /login page.
+
   # ============================================================================
   # MOBILE JWT AUTHENTICATION API
   # ============================================================================
@@ -143,7 +147,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # List gigs for current band with pagination
   get '/api/mobile/gigs' do
-    require_login
+    require_api_auth
     content_type :json
 
     begin
@@ -213,7 +217,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # Get detailed gig data
   get '/api/mobile/gigs/:id' do
-    require_login
+    require_api_auth
     content_type :json
 
     begin
@@ -297,7 +301,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # Create new gig
   post '/api/mobile/gigs' do
-    require_login
+    require_api_auth
     content_type :json
 
     unless current_band
@@ -344,7 +348,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # Update gig
   put '/api/mobile/gigs/:id' do
-    require_login
+    require_api_auth
     content_type :json
 
     begin
@@ -390,7 +394,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # Delete gig
   delete '/api/mobile/gigs/:id' do
-    require_login
+    require_api_auth
     content_type :json
 
     begin
@@ -414,7 +418,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # List songs for current band with pagination and search
   get '/api/mobile/songs' do
-    require_login
+    require_api_auth
     content_type :json
 
     begin
@@ -497,7 +501,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # Get detailed song data
   get '/api/mobile/songs/:id' do
-    require_login
+    require_api_auth
     content_type :json
 
     begin
@@ -545,7 +549,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # Create new song
   post '/api/mobile/songs' do
-    require_login
+    require_api_auth
     content_type :json
 
     unless current_band
@@ -596,7 +600,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # Update song
   put '/api/mobile/songs/:id' do
-    require_login
+    require_api_auth
     content_type :json
 
     begin
@@ -647,7 +651,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # List venues for current band
   get '/api/mobile/venues' do
-    require_login
+    require_api_auth
     content_type :json
 
     begin
@@ -684,7 +688,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # Get detailed venue data
   get '/api/mobile/venues/:id' do
-    require_login
+    require_api_auth
     content_type :json
 
     begin
@@ -725,7 +729,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # Get data modification timestamps for sync
   get '/api/mobile/sync/manifest' do
-    require_login
+    require_api_auth
     content_type :json
 
     unless current_band
@@ -760,7 +764,7 @@ class Routes::MobileAPI < Sinatra::Base
 
   # Get changes since timestamp for delta sync
   get '/api/mobile/sync/delta' do
-    require_login
+    require_api_auth
     content_type :json
 
     unless current_band
