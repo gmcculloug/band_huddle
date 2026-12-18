@@ -20,7 +20,7 @@ class User < ActiveRecord::Base
   validates :password_digest, presence: true, if: :password_required?
 
   # OAuth validations
-  validates :oauth_provider, inclusion: { in: ['google', 'github'] }, allow_nil: true
+  validates :oauth_provider, inclusion: { in: ['google', 'github', 'apple'] }, allow_nil: true
   validates :oauth_uid, presence: true, if: :oauth_provider?
   validates :oauth_uid, uniqueness: { scope: :oauth_provider }, if: :oauth_provider?
   validates :oauth_provider, uniqueness: { scope: :id }, if: :oauth_provider?

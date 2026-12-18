@@ -29,6 +29,31 @@ class OauthService
     }
   }.freeze
 
+  # JWKS endpoints and signing algorithms for verifying provider-issued ID
+  # tokens from native clients (POST /api/mobile/auth/oauth). Unlike the web
+  # callback -- where the id_token arrives inside a server-to-server token
+  # exchange response -- mobile ID tokens come straight from the client and
+  # must be fully verified: signature against the provider's published JWKS,
+  # plus issuer, audience, and expiry claims.
+  JWKS_URLS = {
+    'google' => 'https://www.googleapis.com/oauth2/v3/certs',
+    'apple' => 'https://appleid.apple.com/auth/keys'
+  }.freeze
+
+  ID_TOKEN_ISSUERS = {
+    'google' => ['accounts.google.com', 'https://accounts.google.com'],
+    'apple' => ['https://appleid.apple.com']
+  }.freeze
+
+  ID_TOKEN_ALGORITHMS = {
+    'google' => 'RS256',
+    'apple' => 'ES256'
+  }.freeze
+
+  # JWKS are cached in-process for an hour; a kid miss forces a refresh
+  # (see decode_id_token) so provider key rotation self-heals.
+  JWKS_CACHE_TTL = 3600
+
   class << self
     # Generate OAuth authorization URL
     def authorization_url(provider, redirect_uri, state = nil)
@@ -297,6 +322,48 @@ class OauthService
       user
     end
 
+    # Verify a provider-issued ID token supplied by a native client
+    # (Sign in with Apple / Google SDK) and return normalized user info --
+    # the same shape fetch_user_info produces -- or nil on any failure.
+    # Failures are never raised; callers treat nil as "reject the token".
+    def verify_id_token(provider, id_token)
+      provider = provider.to_s
+      return nil unless ID_TOKEN_ISSUERS.key?(provider)
+      return nil if id_token.to_s.empty?
+
+      claims = decode_id_token(provider, id_token)
+      return nil unless claims
+
+      build_id_token_user_info(provider, claims)
+    rescue => e
+      OauthDebugLog.log "[OAUTH DEBUG] ID token verification error for #{provider}: #{e.message}"
+      nil
+    end
+
+    # Fetch the provider's JWKS, cached in-process for JWKS_CACHE_TTL. A
+    # failed download falls back to a stale cached set (stale beats nothing);
+    # returns nil only when there is nothing to fall back to.
+    def fetch_jwks(provider)
+      cache = (@jwks_cache ||= {})
+      entry = cache[provider]
+
+      return entry[:set] if entry && (Time.current - entry[:fetched_at]) < JWKS_CACHE_TTL
+
+      set = download_jwks(JWKS_URLS.fetch(provider, nil))
+      return entry[:set] if set.nil? && entry
+      return nil if set.nil?
+
+      cache[provider] = { set: set, fetched_at: Time.current }
+      set
+    end
+
+    # Drop the cached JWKS and re-download (used after a kid mismatch, which
+    # usually means the provider rotated keys since the last fetch).
+    def refresh_jwks(provider)
+      (@jwks_cache ||= {}).delete(provider)
+      fetch_jwks(provider)
+    end
+
     # Create OAuth user with account creation code validation
     def create_oauth_user_with_validation(provider, user_info, account_creation_code)
       OauthDebugLog.log "[OAUTH DEBUG] Creating OAuth user with validation for #{provider}"
@@ -406,6 +473,93 @@ class OauthService
     end
 
     private
+
+    # Decode and fully verify a provider ID token against the provider's
+    # JWKS: signature (via kid lookup), issuer, audience, and expiry.
+    # A kid miss triggers exactly one forced JWKS refresh and one retry --
+    # enough to survive provider key rotation without hammering the JWKS
+    # endpoint on every forgery attempt.
+    def decode_id_token(provider, id_token)
+      jwks = fetch_jwks(provider)
+      return nil unless jwks
+
+      audiences = accepted_audiences(provider)
+      return nil if audiences.empty? # provider client ID unconfigured -> fail closed
+
+      options = {
+        algorithms: [ID_TOKEN_ALGORITHMS[provider]],
+        jwks: jwks,
+        iss: ID_TOKEN_ISSUERS[provider],
+        verify_iss: true,
+        aud: audiences,
+        verify_aud: true
+      }
+
+      begin
+        JWT.decode(id_token, nil, true, options).first
+      rescue JWT::DecodeError => e
+        if e.message.match?(/kid/i)
+          fresh = refresh_jwks(provider)
+          return nil unless fresh
+
+          begin
+            JWT.decode(id_token, nil, true, options.merge(jwks: fresh)).first
+          rescue JWT::DecodeError
+            nil
+          end
+        else
+          OauthDebugLog.log "[OAUTH DEBUG] ID token rejected for #{provider}: #{e.class}: #{e.message}"
+          nil
+        end
+      end
+    end
+
+    # Normalize the verified ID token claims into the provider-specific
+    # raw-info shape normalize_user_info expects.
+    def build_id_token_user_info(provider, claims)
+      case provider.to_s
+      when 'google'
+        normalize_user_info('google', {
+          'id' => claims['sub'],
+          'email' => claims['email'],
+          'verified_email' => claims['email_verified'] == true,
+          'name' => claims['name'],
+          'picture' => claims['picture']
+        })
+      when 'apple'
+        normalize_user_info('apple', {
+          'sub' => claims['sub'],
+          'email' => claims['email'],
+          'email_verified' => claims['email_verified']
+        })
+      end
+    end
+
+    # Native apps usually sign in with a different client identifier than
+    # the web app (Apple bundle ID / services ID, Google iOS OAuth client),
+    # so accept both the web client ID and an optional mobile-specific one.
+    def accepted_audiences(provider)
+      [client_id(provider), ENV["#{provider.upcase}_MOBILE_CLIENT_ID"]]
+        .compact.map(&:to_s).uniq
+    end
+
+    def download_jwks(url)
+      return nil unless url
+
+      uri = URI(url)
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.use_ssl = true
+      http.open_timeout = 5
+      http.read_timeout = 5
+
+      response = http.get(uri.path)
+      return nil unless response.is_a?(Net::HTTPSuccess)
+
+      JWT::JWK::Set.new(JSON.parse(response.body))
+    rescue => e
+      OauthDebugLog.log "[OAUTH DEBUG] JWKS fetch failed from #{url}: #{e.message}"
+      nil
+    end
 
     # Normalize user info from different providers to consistent format
     def normalize_user_info(provider, raw_info)

@@ -10,6 +10,11 @@ class Routes::MobileAPI < Sinatra::Base
 
   helpers ApplicationHelpers
 
+  # OauthService powers the OAuth token exchange endpoint below (and is
+  # already loaded via lib/routes/oauth.rb; required here so this file does
+  # not depend on route load order).
+  require_relative '../services/oauth_service'
+
   # Mobile routes serve native clients (iOS/Android), not browsers: they must
   # reject unauthenticated callers with a JSON 401 (require_api_auth), never
   # the require_login redirect to the HTML /login page.
@@ -73,6 +78,37 @@ class Routes::MobileAPI < Sinatra::Base
     end
   end
 
+  # Shared success payload for the credential and OAuth token endpoints:
+  # app JWTs plus the user/band context the client needs right after login.
+  def mobile_login_payload(user, device_info)
+    require_relative '../services/jwt_service'
+    tokens = JwtService.generate_tokens(user, device_info)
+
+    selected_band = nil
+    if user.last_selected_band && user.bands.include?(user.last_selected_band)
+      selected_band = user.last_selected_band
+    elsif user.bands.any?
+      selected_band = user.bands.first
+    end
+
+    {
+      user: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        oauth_provider: user.oauth_provider
+      },
+      bands: user.bands.map { |band|
+        {
+          id: band.id,
+          name: band.name,
+          role: user.user_bands.find_by(band: band)&.role || 'member'
+        }
+      },
+      current_band: selected_band ? { id: selected_band.id, name: selected_band.name } : nil
+    }.merge(tokens)
+  end
+
   # ============================================================================
   # MOBILE JWT AUTHENTICATION API
   # ============================================================================
@@ -110,41 +146,8 @@ class Routes::MobileAPI < Sinatra::Base
         device_id: params[:device_id]
       }.compact
 
-      # Generate JWT tokens
-      require_relative '../services/jwt_service'
-      tokens = JwtService.generate_tokens(user, device_info)
-
-      # Prepare user data
-      user_data = {
-        id: user.id,
-        username: user.username,
-        email: user.email,
-        oauth_provider: user.oauth_provider
-      }
-
-      # Handle band selection
-      selected_band = nil
-      if user.last_selected_band && user.bands.include?(user.last_selected_band)
-        selected_band = user.last_selected_band
-      elsif user.bands.any?
-        selected_band = user.bands.first
-      end
-
-      # Response data
-      response_data = {
-        user: user_data,
-        bands: user.bands.map { |band|
-          {
-            id: band.id,
-            name: band.name,
-            role: user.user_bands.find_by(band: band)&.role || 'member'
-          }
-        },
-        current_band: selected_band ? {
-          id: selected_band.id,
-          name: selected_band.name
-        } : nil
-      }.merge(tokens)
+      # Response data (shared with the OAuth token exchange endpoint)
+      response_data = mobile_login_payload(user, device_info)
 
       {
         success: true,
@@ -156,6 +159,91 @@ class Routes::MobileAPI < Sinatra::Base
       status 401
       { success: false, error: 'Invalid username or password' }.to_json
     end
+  end
+
+  # Exchange a provider ID token for app JWTs (Sign in with Apple / Google
+  # native SDKs). The client sends the provider's ID token directly -- no
+  # webview, no cookies -- and the server verifies it against the provider's
+  # published JWKS (OauthService.verify_id_token). This is the only way in
+  # for OAuth-only users: they have no password, so /auth/token can't
+  # authenticate them.
+  post '/api/mobile/auth/oauth' do
+    content_type :json
+
+    provider = params[:provider].to_s.downcase
+    id_token = params[:id_token].to_s
+
+    unless OauthService::ID_TOKEN_ISSUERS.key?(provider) && id_token.present?
+      status 400
+      return { success: false, error: 'provider must be google or apple, and id_token is required' }.to_json
+    end
+
+    client_ip = request.ip
+    throttle_key = "oauth:#{provider}"
+
+    if (retry_secs = LoginAttempt.retry_after(throttle_key, client_ip))
+      status 429
+      response.headers['Retry-After'] = retry_secs.to_s
+      return { success: false, error: 'Too many login attempts. Please try again later.' }.to_json
+    end
+
+    user_info = OauthService.verify_id_token(provider, id_token)
+
+    unless user_info
+      LoginAttempt.record!(username: throttle_key, ip_address: client_ip,
+                           user_agent: request.user_agent, successful: false)
+      status 401
+      return { success: false, error: 'Invalid or expired provider token' }.to_json
+    end
+
+    user = OauthService.find_existing_oauth_user(provider, user_info)
+
+    if user.nil?
+      # Verified provider identity with no linked account.
+      link_candidate = OauthService.find_link_candidate_by_email(provider, user_info)
+
+      if link_candidate
+        # A password account exists for this (verified) email. Linking
+        # requires confirming that password -- a web-flow step, so the
+        # client is pointed there rather than linking silently here.
+        status 409
+        return { success: false, error: 'An account with this email already exists. Sign in on the web and link this sign-in provider from account settings, then try again.' }.to_json
+      end
+
+      if user_info['email'].present? && OauthService.find_user_by_email(user_info['email'])
+        # Unverified email collision -- refuse rather than mint a second
+        # account claiming the same address (same rule as the web callback).
+        status 409
+        return { success: false, error: "An account with this email already exists. Verify this email address with #{provider.capitalize} and try again." }.to_json
+      end
+
+      # Brand-new identity: registration stays gated by the account creation
+      # code, exactly like web sign-up.
+      begin
+        user = OauthService.create_oauth_user_with_validation(
+          provider, user_info, params[:account_creation_code]
+        )
+      rescue => e
+        LoginAttempt.record!(username: throttle_key, ip_address: client_ip,
+                             user_agent: request.user_agent, successful: false)
+        status 403
+        error = e.message.to_s.match?(/account creation code/i) ? e.message : 'Account creation failed'
+        return { success: false, error: error }.to_json
+      end
+    end
+
+    LoginAttempt.record!(username: throttle_key, ip_address: client_ip,
+                         user_agent: request.user_agent, successful: true)
+
+    device_info = {
+      device_type: params[:device_type] || 'mobile',
+      device_id: params[:device_id]
+    }.compact
+
+    {
+      success: true,
+      data: mobile_login_payload(user, device_info)
+    }.to_json
   end
 
   # Refresh JWT access token

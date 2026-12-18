@@ -23,10 +23,21 @@
 - New OAuth users must provide an account creation code (`BAND_HUDDLE_ACCT_CREATION_SECRET`) before their account is created. This is enforced in `OauthService.create_oauth_user_with_validation`.
 - Pending OAuth data stored in `session[:pending_oauth_user]` has a 30-minute timeout enforced by checking `Time.now.to_i - pending_data[:timestamp] > 1800`.
 - Only one OAuth provider per user is allowed. The code raises an error if a user with a different provider tries to link via the same email.
-- The `User` model's `oauth_provider` validation allows only `'google'` and `'github'`. Apple is handled in `OauthService` but would fail the model-level `inclusion` validation if stored.
+- The `User` model's `oauth_provider` validation allows `'google'`, `'github'`, and `'apple'`.
 - SSL verification must be `VERIFY_PEER` in production. The `VERIFY_NONE` fallback is restricted to development only, and only as a fallback when `OpenSSL::X509::Store` setup fails.
 
-### 1.4 Dual Authentication Support
+### 1.4 Native ID-Token Verification (mobile OAuth exchange)
+
+`POST /api/mobile/auth/oauth` accepts provider ID tokens directly from native clients and must never trust them on decode alone. `OauthService.verify_id_token` enforces the full check set:
+
+- **Signature** verified against the provider's published JWKS (`JWKS_URLS`): Google `RS256` from `https://www.googleapis.com/oauth2/v3/certs`, Apple `ES256` from `https://appleid.apple.com/auth/keys`. JWKS are cached in-process for 1 hour; a `kid` mismatch forces one refresh and one retry so provider key rotation self-heals.
+- **Issuer** must match (`ID_TOKEN_ISSUERS`); **audience** must be one of the configured client IDs (web `{PROVIDER}_CLIENT_ID` or native `{PROVIDER}_MOBILE_CLIENT_ID` — unconfigured means nothing validates, so verification fails closed); **expiry** is checked by the JWT decode.
+- Any failure returns `nil` → the endpoint answers `401` JSON. Never rescue into a success path.
+- The web callback's `decode_apple_id_token` decodes without signature verification by design: that `id_token` arrives inside a server-to-server response from Apple's token endpoint, a trusted channel. Client-supplied tokens (mobile) have no such guarantee — that's why the two paths are separate. Do not reuse `decode_apple_id_token` for client-supplied tokens.
+- The endpoint throttles like the other auth endpoints (see section 8), keyed as `oauth:<provider>`, and records creation-code failures as login failures to blunt code guessing.
+- New identities still require the account creation code; verified-email collisions with password accounts return `409` instead of linking silently (linking requires password confirmation on the web).
+
+### 1.5 Dual Authentication Support
 - A user can have both password and OAuth authentication. The model enforces at least one method via the `must_have_authentication_method` validation.
 - `password_user?` checks `password_digest.present?`; `oauth_user?` checks `oauth_provider.present? && oauth_uid.present?`.
 - OAuth unlinking (`OauthService.unlink_oauth_from_user`) requires a password to be set first.
