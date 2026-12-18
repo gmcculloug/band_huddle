@@ -242,8 +242,8 @@ class Routes::MobileAPI < Sinatra::Base
     content_type :json
 
     begin
-      page = (params[:page] || 1).to_i
-      per_page = [(params[:per_page] || 20).to_i, 50].min # Cap at 50 per page
+      page = [(params[:page] || 1).to_i, 1].max
+      per_page = [[(params[:per_page] || 20).to_i, 1].max, 50].min # Cap at 50 per page
 
       gigs_query = filter_by_current_band(Gig).includes(:venue, gig_songs: :song)
 
@@ -521,8 +521,8 @@ class Routes::MobileAPI < Sinatra::Base
     content_type :json
 
     begin
-      page = (params[:page] || 1).to_i
-      per_page = [(params[:per_page] || 20).to_i, 50].min
+      page = [(params[:page] || 1).to_i, 1].max
+      per_page = [[(params[:per_page] || 20).to_i, 1].max, 50].min
 
       songs_query = filter_by_current_band(Song)
 

@@ -137,8 +137,8 @@ Pagination is used only on mobile API list endpoints (`/api/mobile/gigs`, `/api/
 
 **Query parameters:**
 
-- `page` — 1-indexed page number (default: `1`)
-- `per_page` — items per page (default: `20`, hard cap: `50`)
+- `page` — 1-indexed page number (default: `1`; non-positive values clamp to `1`)
+- `per_page` — items per page (default: `20`, clamped to 1–50)
 
 **Meta block shape:**
 
@@ -154,7 +154,7 @@ Pagination is used only on mobile API list endpoints (`/api/mobile/gigs`, `/api/
 
 **Rules:**
 
-- Always cap `per_page` with `[params_value, 50].min`.
+- Clamp `page` to a minimum of 1 and `per_page` to 1–50 before computing the offset: `[(params[:page] || 1).to_i, 1].max` and `[[value, 1].max, 50].min`. An unclamped `page` of 0 makes `(page - 1) * per_page` negative, which PostgreSQL rejects with a 500.
 - Use `limit`/`offset` for pagination (not cursor-based).
 - Include `last_modified` in meta from `maximum(:updated_at)`.
 - Session API endpoints (`/api/*`) do not paginate; they return full collections.
