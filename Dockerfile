@@ -1,5 +1,5 @@
-# Use Ruby 4.0 slim image as base
-FROM ruby:4.0-slim
+# Use Ruby 4.0 slim image as base (pinned to an exact patch; never a floating tag)
+FROM ruby:4.0.10-slim-trixie
 
 # Set working directory
 WORKDIR /app

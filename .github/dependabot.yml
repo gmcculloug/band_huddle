@@ -1,0 +1,64 @@
+version: 2
+
+# Dependency update policy for Band Huddle.
+#
+# Patch/minor bumps arrive as grouped PRs that must pass the verification gates
+# in docs/dependency-updates.md. Major bumps are deliberately excluded here and
+# handled manually, because they change behaviour we depend on:
+#
+#   - postgres / valkey majors: data directory and on-disk format changes
+#   - ruby majors: base image + gem compatibility
+#   - nginx majors: config directive compatibility
+#   - sinatra/rack/rackup/omniauth majors: middleware and session-store semantics
+#
+updates:
+  - package-ecosystem: bundler
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      ruby-patch:
+        applies-to: version-updates
+        update-types:
+          - patch
+      ruby-minor:
+        applies-to: version-updates
+        update-types:
+          - minor
+    ignore:
+      - dependency-name: sinatra
+        update-types: ["version-update:semver-major"]
+      - dependency-name: rack
+        update-types: ["version-update:semver-major"]
+      - dependency-name: rackup
+        update-types: ["version-update:semver-major"]
+      - dependency-name: omniauth
+        update-types: ["version-update:semver-major"]
+      - dependency-name: omniauth-google-oauth2
+        update-types: ["version-update:semver-major"]
+      - dependency-name: omniauth-github
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      container-images:
+        applies-to: version-updates
+        update-types:
+          - patch
+          - minor
+    ignore:
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      - dependency-name: valkey/valkey
+        update-types: ["version-update:semver-major"]
+      - dependency-name: ruby
+        update-types: ["version-update:semver-major"]
+      - dependency-name: nginx
+        update-types: ["version-update:semver-major"]

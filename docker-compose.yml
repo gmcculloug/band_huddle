@@ -1,6 +1,9 @@
 services:
   postgres:
-    image: postgres:17
+    # Pinned to an exact patch. Do NOT bump the major (17 -> 18) without a
+    # pg_dump/pg_restore migration — the data directory format changes and the
+    # old binary will refuse to start on newer pgdata (and vice versa).
+    image: postgres:17.12-trixie
     environment:
       - POSTGRES_DB=${DATABASE_NAME}
       - POSTGRES_PORT=${DATABASE_PORT}
@@ -16,7 +19,7 @@ services:
       retries: 3
       start_period: 30s
   valkey:
-    image: valkey/valkey:8.0-alpine
+    image: valkey/valkey:8.0.13-alpine
     volumes:
       - valkey_data:/data
     restart: unless-stopped
@@ -33,6 +36,7 @@ services:
 
   db-migrate:
     image: band-huddle
+    pull_policy: never  # built locally by the band-huddle service; never fetch from a registry
     environment:
       - RACK_ENV=production
       - DATABASE_HOST=postgres
@@ -53,6 +57,7 @@ services:
     restart: "no"
 
   band-huddle:
+    build: .
     image: band-huddle
     expose:
       - "4567"  # Only expose to internal network, nginx will handle external access
@@ -96,7 +101,7 @@ services:
       "
 
   nginx:
-    image: nginx:alpine
+    image: nginx:1.31.10-alpine
     ports:
       - "80:80"
       - "443:443"

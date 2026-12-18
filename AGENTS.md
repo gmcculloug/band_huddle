@@ -12,6 +12,7 @@ Detailed, repo-specific rules live in these guideline files:
 - [docs/database-guidelines.md](docs/database-guidelines.md) — Custom migration system, schema conventions, soft-delete pattern, band-scoped queries
 - [docs/testing-guidelines.md](docs/testing-guidelines.md) — RSpec setup, FactoryBot conventions, database teardown order, TimeHelpers/Timecop
 - [docs/integration-guidelines.md](docs/integration-guidelines.md) — Google Calendar service pattern, sync state tracking, external credential management
+- [docs/dependency-updates.md](docs/dependency-updates.md) — Image/gem pinning policy, pull semantics, upgrade runbook, verification gates
 
 ## Architecture Context
 

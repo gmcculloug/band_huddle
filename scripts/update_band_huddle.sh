@@ -2,7 +2,14 @@
 set -euo pipefail
 
 git pull --ff-only
-docker build -t band-huddle .
+
+# Refresh third-party images to their pinned tags. `docker compose up` alone
+# reuses cached images, so an explicit pull is what actually applies bumps.
+echo "Pulling dependency images..."
+docker compose pull postgres valkey nginx
+
+# --pull: rebuild against a freshly fetched base image instead of a stale cache
+docker build --pull -t band-huddle .
 
 # Ask user if they want to run the db migration
 read -r -p "Run db migration before starting? [y/N] " response
