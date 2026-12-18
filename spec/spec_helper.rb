@@ -152,6 +152,7 @@ RSpec.configure do |config|
     # Clear user's last_selected_band_id reference before deleting bands
     begin
       User.update_all(last_selected_band_id: nil)
+      RefreshToken.delete_all
       Band.delete_all
       User.delete_all
     rescue ActiveRecord::StatementInvalid

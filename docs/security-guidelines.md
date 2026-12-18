@@ -13,7 +13,10 @@
 - Access tokens expire in 1 hour (configurable via `JWT_ACCESS_TOKEN_EXPIRY` env var, stored as `JwtService::ACCESS_TOKEN_EXPIRY`); refresh tokens expire in 30 days (configurable via `JWT_REFRESH_TOKEN_EXPIRY` env var, stored as `JwtService::REFRESH_TOKEN_EXPIRY`).
 - Every token includes a unique `jti` (JWT ID) claim generated with `SecureRandom.uuid`.
 - Tokens carry a `type` field (`'access'` or `'refresh'`). Always validate the type matches the expected use via `decode_access_token` or `decode_refresh_token` — never use the generic `decode_token` for authentication.
-- JWT revocation is client-side only (stateless tokens). The `/api/mobile/auth/revoke` endpoint instructs clients to delete stored tokens.
+- Refresh tokens are persisted server-side in `refresh_tokens` (jti, device info, `expires_at`, `revoked_at`). Access tokens stay stateless and age out within `JWT_ACCESS_TOKEN_EXPIRY`.
+- Refresh flow rotates: presenting a refresh token revokes it and returns a new `refresh_token` alongside the new access token. A reused (already-rotated) refresh token is rejected with 401.
+- `POST /api/mobile/auth/revoke` accepts a `refresh_token` param (logout this device; idempotent) or `revoke_all=true` with a Bearer access token (logout everywhere / lost-device kill switch).
+- Password change (`/profile/change_password`) revokes all of the user's refresh tokens, forcing mobile re-login.
 
 ### 1.3 OAuth Authentication (Google, GitHub, Apple)
 - OAuth state parameters are generated with `SecureRandom.hex(16)` and stored in `session[:oauth_state]`. The callback verifies `params[:state] == session[:oauth_state]` before proceeding. Always include this CSRF check.

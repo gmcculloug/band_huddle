@@ -26,7 +26,8 @@ Authorization: Bearer <access_token>
 
 - Obtain tokens via `POST /api/mobile/auth/token` with `username` and `password` params.
 - Response includes `access_token`, `refresh_token`, `expires_in` (seconds), and `token_type: "Bearer"`.
-- Refresh via `POST /api/mobile/auth/refresh` with `refresh_token` param.
+- Refresh via `POST /api/mobile/auth/refresh` with `refresh_token` param. Refresh rotates: the response carries a new `refresh_token` and the presented one is revoked — clients must persist the new token on every refresh.
+- Logout via `POST /api/mobile/auth/revoke` with `refresh_token` (this device; idempotent) or `revoke_all=true` plus a Bearer access token (all devices).
 - Access tokens expire in 1 hour (configurable via `JWT_ACCESS_TOKEN_EXPIRY`). Refresh tokens expire in 30 days (`JWT_REFRESH_TOKEN_EXPIRY`).
 - The `user_from_jwt_token` helper in `ApplicationHelpers` extracts the user transparently; `current_user` works for both session and JWT flows.
 

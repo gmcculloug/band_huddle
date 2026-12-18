@@ -41,7 +41,9 @@ class JwtService
       JWT.encode(payload, jwt_secret, ALGORITHM)
     end
 
-    # Generate refresh token (long-lived)
+    # Generate refresh token (long-lived).
+    # The jti is persisted in RefreshToken so the token can be validated,
+    # rotated, and revoked server-side (see docs/security-guidelines.md).
     def generate_refresh_token(user, device_info = {})
       now = Time.current.to_i
 
@@ -57,7 +59,17 @@ class JwtService
       payload[:device_type] = device_info[:device_type] if device_info[:device_type]
       payload[:device_id] = device_info[:device_id] if device_info[:device_id]
 
-      JWT.encode(payload, jwt_secret, ALGORITHM)
+      token = JWT.encode(payload, jwt_secret, ALGORITHM)
+
+      RefreshToken.create!(
+        user_id: user.id,
+        jti: payload[:jti],
+        device_type: device_info[:device_type],
+        device_id: device_info[:device_id],
+        expires_at: Time.at(payload[:exp]).utc
+      )
+
+      token
     end
 
     # Decode and validate any JWT token
@@ -90,28 +102,51 @@ class JwtService
       decoded
     end
 
-    # Refresh access token using refresh token
+    # Refresh access token using refresh token.
+    # Rotation: the presented refresh token is revoked and a new refresh
+    # token is issued alongside the new access token. A reused (already
+    # rotated or revoked) token is rejected.
     def refresh_access_token(refresh_token)
       decoded_refresh = decode_refresh_token(refresh_token)
       return nil unless decoded_refresh
 
-      # Find the user
-      user = User.find_by(id: decoded_refresh[:user_id])
-      return nil unless user
+      stored = RefreshToken.find_by(jti: decoded_refresh[:jti])
+      return nil unless stored
+      return nil unless stored.active?
+      return nil unless stored.user_id == decoded_refresh[:user_id]
 
-      # Generate new access token with same device info
+      user = stored.user
+
       device_info = {
-        device_type: decoded_refresh[:device_type],
-        device_id: decoded_refresh[:device_id]
+        device_type: stored.device_type,
+        device_id: stored.device_id
       }.compact
 
-      new_access_token = generate_access_token(user, device_info)
+      # Revoke the presented token, then mint a fresh pair
+      stored.update!(revoked_at: Time.current)
 
       {
-        access_token: new_access_token,
+        access_token: generate_access_token(user, device_info),
+        refresh_token: generate_refresh_token(user, device_info),
         expires_in: ACCESS_TOKEN_EXPIRY,
         token_type: 'Bearer'
       }
+    end
+
+    # Revoke a single refresh token (logout this device). Idempotent.
+    def revoke_refresh_token(token)
+      decoded = decode_refresh_token(token)
+      return false unless decoded
+
+      RefreshToken.where(jti: decoded[:jti], revoked_at: nil)
+                   .update_all(revoked_at: Time.current, updated_at: Time.current) > 0
+    end
+
+    # Revoke every refresh token for a user (logout everywhere,
+    # lost-device kill switch, password change).
+    def revoke_all_for_user(user)
+      RefreshToken.where(user_id: user.id, revoked_at: nil)
+                   .update_all(revoked_at: Time.current, updated_at: Time.current)
     end
 
     # Extract user from access token

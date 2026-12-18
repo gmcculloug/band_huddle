@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_10_10_202200) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_115703) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -148,6 +148,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_10_10_202200) do
     t.index ["created_by_user_id"], name: "index_practices_on_created_by_user_id"
     t.index ["start_date"], name: "index_practices_on_start_date"
     t.index ["status"], name: "index_practices_on_status"
+  end
+
+  create_table "refresh_tokens", force: :cascade do |t|
+    t.bigint "user_id", null: false
+    t.string "jti", null: false
+    t.string "device_type"
+    t.string "device_id"
+    t.datetime "expires_at", null: false
+    t.datetime "revoked_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["jti"], name: "index_refresh_tokens_on_jti", unique: true
+    t.index ["user_id"], name: "index_refresh_tokens_on_user_id"
   end
 
   create_table "sessions", force: :cascade do |t|
@@ -329,6 +342,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_10_10_202200) do
   add_foreign_key "practice_availabilities", "users"
   add_foreign_key "practices", "bands"
   add_foreign_key "practices", "users", column: "created_by_user_id"
+  add_foreign_key "refresh_tokens", "users"
   add_foreign_key "song_recommendations", "bands"
   add_foreign_key "song_votes", "bands"
   add_foreign_key "song_votes", "songs"

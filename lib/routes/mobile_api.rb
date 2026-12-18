@@ -174,9 +174,29 @@ class Routes::MobileAPI < Sinatra::Base
   post '/api/mobile/auth/revoke' do
     content_type :json
 
-    # This is primarily client-side token removal since we use stateless JWT
-    # The client should remove tokens from local storage
-    { success: true, message: 'Logout successful - tokens should be removed from client' }.to_json
+    if params[:revoke_all].to_s == 'true'
+      # Revoke every session for the user (logout everywhere / lost device).
+      # Requires a valid access token.
+      require_api_auth
+      require_relative '../services/jwt_service'
+      JwtService.revoke_all_for_user(current_user)
+
+      return { success: true, message: 'All refresh tokens revoked' }.to_json
+    end
+
+    refresh_token = params[:refresh_token]
+
+    unless refresh_token.present?
+      status 400
+      return { error: 'refresh_token or revoke_all is required' }.to_json
+    end
+
+    # Revoke a single device's refresh token. Idempotent — always reports
+    # success so we don't leak whether the token existed.
+    require_relative '../services/jwt_service'
+    JwtService.revoke_refresh_token(refresh_token)
+
+    { success: true, message: 'Logout successful' }.to_json
   end
 
   # Validate current JWT token

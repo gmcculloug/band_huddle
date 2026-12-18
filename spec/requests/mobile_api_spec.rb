@@ -253,4 +253,111 @@ RSpec.describe 'Mobile API', type: :request do
       expect(gigs.first['end_time_utc']).to eq('2026-07-05T01:00:00Z')
     end
   end
+
+  describe 'refresh token lifecycle' do
+    let(:user) { create(:user, username: 'tokenuser') }
+    let(:login_password) { 'password123' }
+    let(:replacement_password) { 'new_password123' }
+
+    def login_tokens
+      post '/api/mobile/auth/token',
+           JSON.generate({ username: user.username, password: login_password }),
+           { 'CONTENT_TYPE' => 'application/json' }
+      JSON.parse(last_response.body)['data']
+    end
+
+    def post_json(path, body, headers = {})
+      post path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
+    end
+
+    it 'stores the issued refresh token server-side on login' do
+      data = login_tokens
+
+      jti = JwtService.decode_refresh_token(data['refresh_token'])[:jti]
+      stored = RefreshToken.find_by(jti: jti)
+
+      expect(stored).not_to be_nil
+      expect(stored.user).to eq(user)
+      expect(stored).to be_active
+    end
+
+    it 'rotates refresh tokens: the old one fails after use' do
+      data = login_tokens
+
+      post_json '/api/mobile/auth/refresh', { refresh_token: data['refresh_token'] }
+      expect(last_response.status).to eq(200)
+      rotated = JSON.parse(last_response.body)['data']
+      expect(rotated['access_token']).to be_present
+      expect(rotated['refresh_token']).to be_present
+      expect(rotated['refresh_token']).not_to eq(data['refresh_token'])
+
+      post_json '/api/mobile/auth/refresh', { refresh_token: data['refresh_token'] }
+      expect(last_response.status).to eq(401)
+
+      post_json '/api/mobile/auth/refresh', { refresh_token: rotated['refresh_token'] }
+      expect(last_response.status).to eq(200)
+    end
+
+    it 'rejects refresh tokens that were never issued (no stored jti)' do
+      payload = {
+        user_id: user.id,
+        type: 'refresh',
+        iat: Time.current.to_i,
+        exp: Time.current.to_i + 3600,
+        jti: SecureRandom.uuid
+      }
+      forged = JWT.encode(payload, jwt_secret, 'HS256')
+
+      post_json '/api/mobile/auth/refresh', { refresh_token: forged }
+
+      expect(last_response.status).to eq(401)
+    end
+
+    it 'revokes a single refresh token via the revoke endpoint' do
+      data = login_tokens
+
+      post_json '/api/mobile/auth/revoke', { refresh_token: data['refresh_token'] }
+      expect(last_response.status).to eq(200)
+
+      post_json '/api/mobile/auth/refresh', { refresh_token: data['refresh_token'] }
+      expect(last_response.status).to eq(401)
+    end
+
+    it 'revokes every refresh token via revoke_all with a Bearer token' do
+      first = login_tokens
+      second = login_tokens
+
+      post_json '/api/mobile/auth/revoke', { revoke_all: true }, jwt_headers(user)
+
+      expect(last_response.status).to eq(200)
+      expect(RefreshToken.where(user_id: user.id).active.count).to eq(0)
+
+      post_json '/api/mobile/auth/refresh', { refresh_token: first['refresh_token'] }
+      expect(last_response.status).to eq(401)
+
+      post_json '/api/mobile/auth/refresh', { refresh_token: second['refresh_token'] }
+      expect(last_response.status).to eq(401)
+    end
+
+    it 'requires a valid access token for revoke_all' do
+      post_json '/api/mobile/auth/revoke', { revoke_all: true }
+
+      expect(last_response.status).to eq(401)
+    end
+
+    it 'forces mobile re-login after a password change' do
+      data = login_tokens
+      band = create(:band, owner: user)
+      login_as(user, band)
+
+      post '/profile/change_password', {
+        current_password: login_password,
+        new_password: replacement_password,
+        confirm_password: replacement_password
+      }
+
+      post_json '/api/mobile/auth/refresh', { refresh_token: data['refresh_token'] }
+      expect(last_response.status).to eq(401)
+    end
+  end
 end

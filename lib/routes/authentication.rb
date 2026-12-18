@@ -275,6 +275,10 @@ class Routes::Authentication < Sinatra::Base
     # Update password
     if params[:new_password] == params[:confirm_password]
       if user.update(password: params[:new_password])
+        # Invalidate mobile refresh tokens so clients must re-authenticate
+        require_relative '../services/jwt_service'
+        JwtService.revoke_all_for_user(user)
+
         @success = "Password changed successfully!"
       else
         @errors = user.errors.full_messages
