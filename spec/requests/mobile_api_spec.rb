@@ -66,4 +66,63 @@ RSpec.describe 'Mobile API', type: :request do
       end
     end
   end
+
+  describe 'JSON request bodies' do
+    let(:user) { create(:user, username: 'jsonuser') }
+    let(:login_password) { 'password123' }
+
+    it 'issues tokens for a JSON body login' do
+      post '/api/mobile/auth/token',
+           JSON.generate({ username: user.username, password: login_password }),
+           { 'CONTENT_TYPE' => 'application/json' }
+
+      expect(last_response.status).to eq(200)
+      body = JSON.parse(last_response.body)
+      expect(body['success']).to be true
+      expect(body['data']['access_token']).to be_present
+      expect(body['data']['expires_in']).to be_present
+      expect(body['data']['user']['id']).to eq(user.id)
+    end
+
+    it 'still issues tokens for form-encoded logins' do
+      post '/api/mobile/auth/token', { username: user.username, password: login_password }
+
+      expect(last_response.status).to eq(200)
+      expect(JSON.parse(last_response.body)['success']).to be true
+    end
+
+    it 'refreshes tokens from a JSON body' do
+      tokens = JwtService.generate_tokens(user, {})
+      post '/api/mobile/auth/refresh',
+           JSON.generate({ refresh_token: tokens[:refresh_token] }),
+           { 'CONTENT_TYPE' => 'application/json' }
+
+      expect(last_response.status).to eq(200)
+      body = JSON.parse(last_response.body)
+      expect(body['data']['access_token']).to be_present
+    end
+
+    it 'rejects malformed JSON with a 400' do
+      post '/api/mobile/auth/token', '{not valid json', { 'CONTENT_TYPE' => 'application/json' }
+
+      expect(last_response.status).to eq(400)
+      expect(JSON.parse(last_response.body)['error']).to eq('Invalid JSON body')
+    end
+
+    it 'rejects a JSON array body with a 400' do
+      post '/api/mobile/auth/token', JSON.generate([1, 2]), { 'CONTENT_TYPE' => 'application/json' }
+
+      expect(last_response.status).to eq(400)
+      expect(JSON.parse(last_response.body)['error']).to include('expected an object')
+    end
+
+    it 'authenticates a valid Bearer token against the validate endpoint' do
+      get '/api/mobile/auth/validate', {}, jwt_headers(user)
+
+      expect(last_response.status).to eq(200)
+      body = JSON.parse(last_response.body)
+      expect(body['valid']).to be true
+      expect(body['user']['id']).to eq(user.id)
+    end
+  end
 end

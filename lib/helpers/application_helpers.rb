@@ -44,9 +44,12 @@ module ApplicationHelpers
     return @current_user if @current_user
 
     if settings.test?
-      # In test mode, try to get user from test session
-      test_user_id = @test_session&.dig(:user_id) || session[:user_id]
-      @current_user = User.find(test_user_id) if test_user_id
+      # In test mode, try JWT first (mobile API specs), then the test session
+      @current_user = user_from_jwt_token
+      @current_user ||= begin
+        test_user_id = @test_session&.dig(:user_id) || session[:user_id]
+        User.find(test_user_id) if test_user_id
+      end
     else
       # Check for JWT token first (for mobile API)
       @current_user = user_from_jwt_token

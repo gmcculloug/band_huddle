@@ -14,6 +14,33 @@ class Routes::MobileAPI < Sinatra::Base
   # reject unauthenticated callers with a JSON 401 (require_api_auth), never
   # the require_login redirect to the HTML /login page.
 
+  # Native clients send JSON request bodies (URLSession/Alamofire defaults).
+  # Sinatra only parses form-encoded bodies into params, so merge JSON bodies
+  # in here. Route path params and query string values win over body values.
+  before do
+    next unless request.media_type == 'application/json'
+
+    raw_body = request.body.read
+    request.body.rewind
+    next if raw_body.nil? || raw_body.strip.empty?
+
+    begin
+      parsed = JSON.parse(raw_body)
+    rescue JSON::ParserError
+      content_type :json
+      halt 400, { error: 'Invalid JSON body' }.to_json
+    end
+
+    unless parsed.is_a?(Hash)
+      content_type :json
+      halt 400, { error: 'Invalid JSON body - expected an object' }.to_json
+    end
+
+    parsed.each do |key, value|
+      params[key.to_s] = value unless params.key?(key.to_s)
+    end
+  end
+
   # ============================================================================
   # MOBILE JWT AUTHENTICATION API
   # ============================================================================
@@ -49,7 +76,6 @@ class Routes::MobileAPI < Sinatra::Base
         id: user.id,
         username: user.username,
         email: user.email,
-        timezone: user.timezone,
         oauth_provider: user.oauth_provider
       }
 
