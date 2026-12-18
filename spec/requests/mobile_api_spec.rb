@@ -194,4 +194,63 @@ RSpec.describe 'Mobile API', type: :request do
       expect(JSON.parse(last_response.body)['error']).to eq('No band selected')
     end
   end
+
+  describe 'gig time serialization (ISO UTC fields)' do
+    let(:user) { create(:user) }
+    let!(:band) { create(:band, owner: user) }
+    let!(:gig) do
+      create(:gig, band: band,
+                   start_time: Time.utc(2026, 7, 4, 23, 30),
+                   end_time: Time.utc(2026, 7, 5, 1, 0))
+    end
+
+    it 'includes ISO 8601 UTC timestamps in the gig list' do
+      get '/api/mobile/gigs', { band_id: band.id }, jwt_headers(user)
+
+      expect(last_response.status).to eq(200)
+      payload = JSON.parse(last_response.body)['data'].first
+      expect(payload['start_time_utc']).to eq('2026-07-04T23:30:00Z')
+      expect(payload['end_time_utc']).to eq('2026-07-05T01:00:00Z')
+      expect(payload['start_time']).to eq('23:30')
+      expect(payload['end_time']).to eq('01:00')
+    end
+
+    it 'includes ISO 8601 UTC timestamps in the gig detail' do
+      get "/api/mobile/gigs/#{gig.id}", { band_id: band.id }, jwt_headers(user)
+
+      expect(last_response.status).to eq(200)
+      payload = JSON.parse(last_response.body)['data']
+      expect(payload['start_time_utc']).to eq('2026-07-04T23:30:00Z')
+      expect(payload['end_time_utc']).to eq('2026-07-05T01:00:00Z')
+      expect(payload['start_time']).to eq('23:30')
+      expect(payload['end_time']).to eq('01:00')
+    end
+
+    it 'includes ISO 8601 UTC timestamps in gig create responses' do
+      post '/api/mobile/gigs',
+           JSON.generate({
+             name: 'New Gig',
+             performance_date: '2026-08-15',
+             start_time: '2026-08-15 19:00',
+             end_time: '2026-08-15 21:00',
+             band_id: band.id
+           }),
+           jwt_headers(user).merge('CONTENT_TYPE' => 'application/json')
+
+      expect(last_response.status).to eq(200)
+      payload = JSON.parse(last_response.body)['data']
+      expect(payload['start_time_utc']).to match(/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/)
+      expect(payload['end_time_utc']).to match(/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/)
+    end
+
+    it 'includes ISO 8601 UTC timestamps in the sync delta gigs' do
+      get '/api/mobile/sync/delta', { band_id: band.id, since: 1.hour.ago.iso8601 }, jwt_headers(user)
+
+      expect(last_response.status).to eq(200)
+      gigs = JSON.parse(last_response.body)['data']['changes']['gigs']
+      expect(gigs).not_to be_empty
+      expect(gigs.first['start_time_utc']).to eq('2026-07-04T23:30:00Z')
+      expect(gigs.first['end_time_utc']).to eq('2026-07-05T01:00:00Z')
+    end
+  end
 end

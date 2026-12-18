@@ -237,6 +237,8 @@ class Routes::MobileAPI < Sinatra::Base
           performance_date: gig.performance_date&.strftime('%Y-%m-%d'),
           start_time: gig.start_time&.strftime('%H:%M'),
           end_time: gig.end_time&.strftime('%H:%M'),
+          start_time_utc: gig.start_time&.utc&.iso8601,
+          end_time_utc: gig.end_time&.utc&.iso8601,
           notes: gig.notes,
           venue: gig.venue ? {
             id: gig.venue.id,
@@ -325,6 +327,8 @@ class Routes::MobileAPI < Sinatra::Base
         performance_date: gig.performance_date&.strftime('%Y-%m-%d'),
         start_time: gig.start_time&.strftime('%H:%M'),
         end_time: gig.end_time&.strftime('%H:%M'),
+        start_time_utc: gig.start_time&.utc&.iso8601,
+        end_time_utc: gig.end_time&.utc&.iso8601,
         venue: gig.venue ? {
           id: gig.venue.id,
           name: gig.venue.name,
@@ -386,6 +390,8 @@ class Routes::MobileAPI < Sinatra::Base
             performance_date: gig.performance_date&.strftime('%Y-%m-%d'),
             start_time: gig.start_time&.strftime('%H:%M'),
             end_time: gig.end_time&.strftime('%H:%M'),
+            start_time_utc: gig.start_time&.utc&.iso8601,
+            end_time_utc: gig.end_time&.utc&.iso8601,
             notes: gig.notes,
             created_at: gig.created_at.iso8601
           }
@@ -429,6 +435,8 @@ class Routes::MobileAPI < Sinatra::Base
             performance_date: gig.performance_date&.strftime('%Y-%m-%d'),
             start_time: gig.start_time&.strftime('%H:%M'),
             end_time: gig.end_time&.strftime('%H:%M'),
+            start_time_utc: gig.start_time&.utc&.iso8601,
+            end_time_utc: gig.end_time&.utc&.iso8601,
             notes: gig.notes,
             updated_at: gig.updated_at.iso8601
           }
@@ -839,7 +847,7 @@ class Routes::MobileAPI < Sinatra::Base
                                                  .limit(100)
 
       # Get updated songs
-      updated_songs = filter_by_current_band(Song).where('updated_at > ?', since).limit(100)
+      updated_songs = filter_by_current_band(Song).where('songs.updated_at > ?', since).limit(100)
 
       # Get updated venues
       updated_venues = filter_by_current_band(Venue).where('updated_at > ?', since).limit(50)
@@ -853,6 +861,8 @@ class Routes::MobileAPI < Sinatra::Base
               id: gig.id,
               name: gig.name,
               performance_date: gig.performance_date&.strftime('%Y-%m-%d'),
+              start_time_utc: gig.start_time&.utc&.iso8601,
+              end_time_utc: gig.end_time&.utc&.iso8601,
               updated_at: gig.updated_at.iso8601,
               # Include minimal data for sync
               action: 'update'

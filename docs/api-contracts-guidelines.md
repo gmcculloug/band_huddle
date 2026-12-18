@@ -191,6 +191,7 @@ Delta records include an `action` field (currently always `"update"`). Both endp
 
 - Dates: `strftime('%Y-%m-%d')` — always `YYYY-MM-DD`.
 - Times: `strftime('%H:%M')` — always `HH:MM` (24-hour).
+- Mobile gig payloads additionally expose `start_time_utc` / `end_time_utc` (`.utc.iso8601`) so native clients can convert to device timezone client-side; the legacy `%H:%M` fields are UTC wall time and stay for backward compatibility.
 - Timestamps: `.iso8601` — always ISO 8601 with timezone.
 - Duration strings: `"M:SS"` format (e.g., `"4:54"`).
 
