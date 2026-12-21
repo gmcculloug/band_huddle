@@ -19,6 +19,23 @@ class Routes::MobileAPI < Sinatra::Base
   # reject unauthenticated callers with a JSON 401 (require_api_auth), never
   # the require_login redirect to the HTML /login page.
 
+  # API versioning: /api/mobile/v1/* is the canonical base path for native
+  # clients. The unversioned /api/mobile/* paths alias to v1 during the
+  # transition and serve identical responses (see
+  # docs/api-contracts-guidelines.md section 11). Implemented as a before
+  # filter (which runs before route matching) so every route below is defined
+  # once, unversioned, and both paths serve it — future routes inherit the
+  # versioned prefix for free. Unknown versions (e.g. /api/mobile/v2/*) are
+  # not rewritten and fall through to the JSON 404 catch-all at the bottom
+  # of this file.
+  before do
+    if request.path_info == '/api/mobile/v1'
+      request.path_info = '/api/mobile'
+    elsif request.path_info.start_with?('/api/mobile/v1/')
+      request.path_info = request.path_info.sub('/api/mobile/v1', '/api/mobile')
+    end
+  end
+
   # Native clients send JSON request bodies (URLSession/Alamofire defaults).
   # Sinatra only parses form-encoded bodies into params, so merge JSON bodies
   # in here. Route path params and query string values win over body values.
@@ -1017,6 +1034,19 @@ class Routes::MobileAPI < Sinatra::Base
     rescue => e
       status 500
       { error: 'Failed to generate delta sync' }.to_json
+    end
+  end
+
+  # JSON 404 catch-all for unknown mobile paths. Without it, unmatched
+  # requests fall through the Rack stack to the main app and get its HTML
+  # 404 page — useless to a native client. This also gives unsupported API
+  # versions (e.g. /api/mobile/v2/*) a clean JSON 404. Defined last so the
+  # specific routes above match first.
+  ['get', 'post', 'put', 'patch', 'delete'].each do |verb|
+    send(verb, '/api/mobile/*') do
+      content_type :json
+      status 404
+      { error: 'Not found', code: 'NOT_FOUND' }.to_json
     end
   end
 

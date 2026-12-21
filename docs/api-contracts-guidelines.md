@@ -7,7 +7,7 @@ Band Huddle exposes two distinct API surfaces. Every new endpoint must belong to
 | Surface | Path prefix | Auth mechanism | Guard helper | Primary consumer |
 |---------|-------------|----------------|--------------|------------------|
 | **Session API** | `/api/*` and `/api/auth/*` | Cookie session (`session[:user_id]`) | `require_login` | Web front-end (AJAX calls from ERB pages) |
-| **Mobile JWT API** | `/api/mobile/*` | `Authorization: Bearer <access_token>` | `require_api_auth` | Native mobile clients |
+| **Mobile JWT API** | `/api/mobile/v1/*` (canonical); `/api/mobile/*` aliases to v1 | `Authorization: Bearer <access_token>` | `require_api_auth` | Native mobile clients |
 
 **Rules:**
 
@@ -214,7 +214,23 @@ All data access must be scoped to the current band using `filter_by_current_band
 - For mobile create endpoints, use `current_band.gigs.build(...)` to auto-associate.
 - On mobile endpoints, the current band resolves from an explicit `band_id` request param first (see Section 2); a non-member `band_id` must return 403, not an empty 200.
 
-## 11. Backward Compatibility
+## 11. API Versioning and Backward Compatibility
+
+### Versioning decision (issue #18, recorded 2026-12-21)
+
+The mobile API is versioned by **path prefix**: `/api/mobile/v1/*` is the
+canonical base path. This was chosen over `Accept: application/vnd.bandhuddle.v1+json`
+header negotiation — simpler to implement in Sinatra, explicit in logs and
+cache keys, and obvious in client code.
+
+- **New native clients must target `/api/mobile/v1/*`.** The iOS client work (#20, #22, #23) wires against v1 paths.
+- The unversioned `/api/mobile/*` paths **alias to v1** during the transition and serve identical responses. The alias is a before-filter path rewrite in `lib/routes/mobile_api.rb`: routes are defined once, unversioned, and both paths serve them. New routes inherit the versioned prefix automatically — define them unversioned, do not duplicate route definitions.
+- The unversioned alias is temporary. It may be removed once every shipped client targets v1; removal is a breaking change, so announce it on the v1 surface first (e.g. a deprecation field in `meta`), then remove.
+- Unknown versions (e.g. `/api/mobile/v2/*`) and unknown paths under `/api/mobile/` return a JSON 404 (`{"error": "...", "code": "NOT_FOUND"}`) — never the web app's HTML 404.
+- Breaking changes are only made by introducing `/api/mobile/v2/*`; v1 then freezes at its compatibility level. Within a version, follow the additive rules below.
+- The session API (`/api/*`, `/api/auth/*`) is not versioned: it is consumed by in-app JavaScript that ships with the server, so compatibility is implicit.
+
+### Backward compatibility rules
 
 - Session API endpoints are consumed by in-app JavaScript. Changing their shape breaks the web UI immediately.
 - Mobile API endpoints are consumed by native apps that may not update promptly.
@@ -225,7 +241,7 @@ All data access must be scoped to the current band using `filter_by_current_band
 ## 12. Adding a New API Endpoint Checklist
 
 1. Choose the correct surface (session vs. mobile JWT).
-2. Place the route in the correct file (`api.rb` vs. `mobile_api.rb`).
+2. Place the route in the correct file (`api.rb` vs. `mobile_api.rb`). Define mobile routes at the unversioned `/api/mobile/*` path — the v1 rewrite serves them at `/api/mobile/v1/*` automatically; never duplicate the route definition.
 3. Use the correct auth guard (`require_login` vs. `require_api_auth`).
 4. Set `content_type :json` at the top of the route block.
 5. Scope all queries through `filter_by_current_band`.
