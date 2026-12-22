@@ -11,7 +11,7 @@
 Migration rake tasks come from two places, wired together in `Rakefile`:
 
 - `sinatra-activerecord` (required at the top of `Rakefile`) supplies ActiveRecord's built-in migrator, which powers `db:migrate` and regenerates `db/schema.rb` after migrating
-- `Rakefile` defines custom `db:create_migration`, `db:rollback`, `db:status`, and `db:reset_tables` tasks (the gem's colliding `db:create_migration` / `db:rollback` are cleared first — Rake would otherwise append to them and run both)
+- `Rakefile` defines custom `db:create_migration`, `db:rollback`, `db:status`, `db:reset_tables`, and `db:schema:load` tasks (the gem's colliding `db:create_migration` / `db:rollback` / `db:schema:load` are cleared first — Rake would otherwise append to them and run both)
 
 Commands:
 
@@ -20,6 +20,22 @@ Commands:
 - Rollback: `rake db:rollback` (rolls back only the last migration, using the inverse of `change`)
 - Status: `rake db:status`
 - Reset: `rake db:reset_tables` (drops all tables via raw SQL, then migrates)
+- Load schema: `rake db:schema:load` (loads `db/schema.rb` into the current environment's database; use `RACK_ENV=test` for the test DB)
+
+### Rebuilding a Database (schema-load convention)
+
+Dev and test databases are **schema-loaded, never migration-built**: the migration chain is not currently runnable from scratch on Postgres (#37). To rebuild either database:
+
+```
+bundle exec rake db:drop db:create db:schema:load
+RACK_ENV=test bundle exec rake db:drop db:create db:schema:load
+```
+
+The gem's `db:schema:load` was a silent no-op in this setup — sinatra-activerecord captured `ActiveRecord::Base.configurations` before app boot, and boot replaced the object, so the task iterated a stale empty list (see #36). The Rakefile redefines the task to load `db/schema.rb` through the app's own connection and print the target database, so it can't no-op unnoticed again.
+
+Both databases load from the same committed `db/schema.rb`, so they share identical column ordinals. `db:migrate` regenerates `db/schema.rb` after migrating — the dump is byte-stable from either environment, which ends the historical column-reorder churn in `db/schema.rb` diffs.
+
+**Caution:** a failed `rake db:migrate:reset` (or any from-scratch migrate) still regenerates `db/schema.rb` from the partial database. If a migrate aborts, run `git checkout db/schema.rb` before trusting the file.
 
 ### Migration File Conventions
 

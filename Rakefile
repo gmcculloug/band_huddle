@@ -23,7 +23,15 @@ end
 # db:migrate is intentionally NOT redeclared here: ActiveRecord's built-in
 # migrator (loaded via the require above) runs migrations and auto-dumps
 # db/schema.rb, which keeps the schema dump in sync after every migrate.
-%w[create_migration rollback].each do |task_name|
+#
+# db:schema:load IS redeclared (see the task below): sinatra-activerecord
+# assigns DatabaseTasks.database_configuration = ActiveRecord::Base.configurations
+# when the rake tasks load — BEFORE require_relative 'app' boots the app.
+# App boot then REPLACES that object (it is empty when captured), so the gem
+# task's each_current_configuration iterates a stale empty list and loads
+# nothing: silent no-op, exit 0. The redefinition below loads db/schema.rb
+# through the app's own connection instead.
+%w[create_migration rollback schema:load].each do |task_name|
   Rake::Task["db:#{task_name}"].clear if Rake::Task.task_defined?("db:#{task_name}")
 end
 
@@ -150,6 +158,15 @@ namespace :db do
     Rake::Task['db:seed'].invoke
 
     puts "Database setup completed!"
+  end
+
+  desc "Load db/schema.rb into the current environment's database"
+  task "schema:load" => :environment do
+    config = ActiveRecord::Base.connection_db_config
+    puts "Loading db/schema.rb into #{config.database}..."
+    load File.expand_path("db/schema.rb", __dir__)
+    count = ActiveRecord::Base.connection.select_value("SELECT count(*) FROM schema_migrations").to_i
+    puts "Schema loaded (#{count} migrations marked applied)."
   end
 
   desc "Seed only songs from the song catalog"
