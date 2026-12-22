@@ -268,10 +268,12 @@ class Routes::Bands < Sinatra::Base
     @band.user_bands.reload
     @user_bands_by_user_id = @band.user_bands.index_by(&:user_id)
     
-    # Keep owner_id updated for backward compatibility (set to first owner)
-    if @band.owners.any?
-      @band.update_column(:owner_id, @band.owners.first.id)
-    end
+    # Keep owner_id updated for backward compatibility (set to first owner).
+    # Query the reloaded user_bands directly: the `owners` association was
+    # preloaded by `includes(:owners)` above and does not see the role change,
+    # so @band.owners.first would return a stale (possibly demoted) user.
+    first_owner = @band.user_bands.select { |ub| ub.role == 'owner' }.first
+    @band.update_column(:owner_id, first_owner.user_id) if first_owner
     
     role_text = new_role == 'owner' ? 'owner' : 'member'
     @user_success = "Successfully changed '#{user.username}' to #{role_text}"
