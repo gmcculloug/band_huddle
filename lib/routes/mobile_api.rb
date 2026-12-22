@@ -1401,20 +1401,7 @@ class Routes::MobileAPI < Sinatra::Base
     begin
       venues = filter_by_current_band(Venue).where(archived: false).order(:name)
 
-      venues_data = venues.map do |venue|
-        {
-          id: venue.id,
-          name: venue.name,
-          location: venue.location,
-          contact_name: venue.contact_name,
-          phone_number: venue.phone_number,
-          website: venue.website,
-          map_url: venue.map_url,
-          notes: venue.notes,
-          created_at: venue.created_at.iso8601,
-          updated_at: venue.updated_at.iso8601
-        }
-      end
+      venues_data = venues.map { |venue| venue_data(venue) }
 
       {
         data: venues_data,
@@ -1438,21 +1425,8 @@ class Routes::MobileAPI < Sinatra::Base
     begin
       venue = filter_by_current_band(Venue).find(params[:id])
 
-      venue_data = {
-        id: venue.id,
-        name: venue.name,
-        location: venue.location,
-        contact_name: venue.contact_name,
-        phone_number: venue.phone_number,
-        website: venue.website,
-        map_url: venue.map_url,
-        notes: venue.notes,
-        created_at: venue.created_at.iso8601,
-        updated_at: venue.updated_at.iso8601
-      }
-
       {
-        data: venue_data,
+        data: venue_data(venue),
         meta: {
           last_modified: venue.updated_at.iso8601
         }
@@ -1464,6 +1438,151 @@ class Routes::MobileAPI < Sinatra::Base
     rescue => e
       status 500
       { error: 'Failed to fetch venue data' }.to_json
+    end
+  end
+
+  # ============================================================================
+  # MOBILE VENUE WRITE API (issue #28)
+  # ============================================================================
+
+  # Writes mirror lib/routes/venues.rb: name/location/contact_name/phone_number
+  # are required, website/map_url/notes optional. Archive/unarchive/destroy
+  # fire and clear delta-sync tombstones through the model hooks that shipped
+  # with #17 — no route-level tombstone code here. Every write response
+  # carries the full venue payload (venue_data helper) including `archived`,
+  # so the client updates its cache without a refetch; venue writes also bump
+  # updated_at, which /sync/delta picks up.
+
+  # Create venue in the current band
+  post '/api/mobile/venues' do
+    require_api_auth
+    content_type :json
+
+    unless current_band
+      status 400
+      return { error: 'No band selected' }.to_json
+    end
+
+    begin
+      venue = current_band.venues.build(
+        name: params[:name],
+        location: params[:location],
+        contact_name: params[:contact_name],
+        phone_number: params[:phone_number],
+        website: params[:website],
+        map_url: params[:map_url],
+        notes: params[:notes]
+      )
+
+      if venue.save
+        { success: true, data: venue_data(venue) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: venue.errors.full_messages }.to_json
+      end
+
+    rescue => e
+      status 500
+      { error: 'Failed to create venue' }.to_json
+    end
+  end
+
+  # Update venue. Partial update: fields whose keys are present are written
+  # (blank clears an optional field, and 422s a required one), absent fields
+  # are left untouched.
+  put '/api/mobile/venues/:id' do
+    require_api_auth
+    content_type :json
+
+    begin
+      venue = filter_by_current_band(Venue).find(params[:id])
+
+      update_params = {}
+      %i[name location contact_name phone_number website map_url notes].each do |field|
+        update_params[field] = params[field] if params.key?(field)
+      end
+
+      if venue.update(update_params)
+        { success: true, data: venue_data(venue) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: venue.errors.full_messages }.to_json
+      end
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Venue not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to update venue' }.to_json
+    end
+  end
+
+  # Archive venue (soft delete). The model hook records the sync tombstone;
+  # updated_at bumps so /sync/delta reports the change.
+  post '/api/mobile/venues/:id/archive' do
+    require_api_auth
+    content_type :json
+
+    begin
+      venue = filter_by_current_band(Venue).find(params[:id])
+      venue.archive!
+
+      { success: true, data: venue_data(venue) }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Venue not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to archive venue' }.to_json
+    end
+  end
+
+  # Unarchive venue. The model hook clears the sync tombstone, so the venue
+  # re-enters the delta feed as a normal update.
+  post '/api/mobile/venues/:id/unarchive' do
+    require_api_auth
+    content_type :json
+
+    begin
+      venue = filter_by_current_band(Venue).find(params[:id])
+      venue.unarchive!
+
+      { success: true, data: venue_data(venue) }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Venue not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to unarchive venue' }.to_json
+    end
+  end
+
+  # Hard delete venue. The model hook records the sync tombstone. Venues with
+  # gigs are protected by the gigs_venues_fk foreign key — the web surface
+  # lets that bubble up as a 500, but a native client gets a clean 422 and
+  # the archive alternative.
+  delete '/api/mobile/venues/:id' do
+    require_api_auth
+    content_type :json
+
+    begin
+      venue = filter_by_current_band(Venue).find(params[:id])
+      venue.destroy
+
+      { success: true, data: { id: venue.id, deleted: true } }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Venue not found' }.to_json
+    rescue ActiveRecord::InvalidForeignKey
+      status 422
+      { error: 'Cannot delete a venue that has gigs associated with it. Archive it instead.' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to delete venue' }.to_json
     end
   end
 
@@ -1684,5 +1803,25 @@ class Routes::MobileAPI < Sinatra::Base
     else
       'N/A'
     end
+  end
+
+  # Venue payload shared by the mobile venue endpoints (issue #28). Adds
+  # `archived`/`archived_at` over the pre-#28 read shape so archive and
+  # unarchive responses carry the record's live state for the client cache.
+  def venue_data(venue)
+    {
+      id: venue.id,
+      name: venue.name,
+      location: venue.location,
+      contact_name: venue.contact_name,
+      phone_number: venue.phone_number,
+      website: venue.website,
+      map_url: venue.map_url,
+      notes: venue.notes,
+      archived: venue.archived?,
+      archived_at: venue.archived_at&.iso8601,
+      created_at: venue.created_at.iso8601,
+      updated_at: venue.updated_at.iso8601
+    }
   end
 end
