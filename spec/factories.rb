@@ -58,8 +58,11 @@ FactoryBot.define do
   factory :gig do
     sequence(:name) { |n| "Gig #{n}" }
     performance_date { Date.current + rand(1..30).days }
-    start_time { "20:00" }
-    end_time { "22:00" }
+    # AR 8.1 casts a date-less time string ("20:00") to nil on datetime
+    # columns, which silently made every factory gig time-less. Use real
+    # Time objects on the conventional dummy date.
+    start_time { Time.utc(2000, 1, 1, 20, 0, 0) }
+    end_time { Time.utc(2000, 1, 1, 22, 0, 0) }
     notes { Faker::Lorem.paragraph }
     
     association :band

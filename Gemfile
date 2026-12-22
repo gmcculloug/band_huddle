@@ -27,11 +27,9 @@ gem 'omniauth-rails_csrf_protection'  # CSRF protection for OmniAuth
 
 group :development, :test do
   gem 'rspec'
-  gem 'capybara'
   gem 'rack-test'
   gem 'factory_bot'
   gem 'faker'
-  gem 'database_cleaner-active_record'
   gem 'timecop'
 end
 
