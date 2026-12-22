@@ -77,4 +77,46 @@ class Song < ActiveRecord::Base
     practice_state
   end
 
+  # Delta-sync tombstones (docs/api-contracts-guidelines.md section 7).
+  # Archiving is global (the archived flag lives on the song, not the join),
+  # so every band sharing the song gets a tombstone — each band's client
+  # must purge it. Unarchive clears them all, mirroring the same quirk.
+  def archive!
+    super
+    bands.each do |band|
+      SyncDeletion.record!(band_id: band.id, resource_type: 'song', resource_id: id)
+    end
+  end
+
+  def unarchive!
+    super
+    SyncDeletion.clear_tombstones!(resource_type: 'song', resource_id: id)
+  end
+
+  # Capture band ids and clear the join before destroy. Two reasons:
+  # 1. song_bands rows die here (not after_destroy) because the delta
+  #    tombstones below need to know which bands shared the song.
+  # 2. SongBand is keyless (composite song_id + band_id, no primary key), so
+  #    `dependent: :destroy` cannot destroy its rows one-by-one (AR builds
+  #    DELETE ... WHERE "" IS NULL). delete_all sidesteps that, model-wide.
+  #    The web delete route used to do this itself via `band_ids = []`.
+  # prepend: true so this runs BEFORE the dependent: :destroy callback
+  # declared with the association above.
+  before_destroy :prepare_sync_tombstones, prepend: true
+  after_destroy :record_sync_tombstones
+
+  private
+
+  def prepare_sync_tombstones
+    @tombstone_band_ids = band_ids
+    SongBand.where(song_id: id).delete_all
+    true
+  end
+
+  def record_sync_tombstones
+    Array(@tombstone_band_ids).each do |band_id|
+      SyncDeletion.record!(band_id: band_id, resource_type: 'song', resource_id: id)
+    end
+  end
+
 end

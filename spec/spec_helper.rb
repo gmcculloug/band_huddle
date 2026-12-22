@@ -158,6 +158,7 @@ RSpec.configure do |config|
     begin
       User.update_all(last_selected_band_id: nil)
       RefreshToken.delete_all
+      SyncDeletion.delete_all
       Band.delete_all
       User.delete_all
     rescue ActiveRecord::StatementInvalid

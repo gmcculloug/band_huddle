@@ -164,16 +164,46 @@ Pagination is used only on mobile API list endpoints (`/api/mobile/gigs`, `/api/
 
 The mobile sync system provides two endpoints:
 
-- `GET /api/mobile/sync/manifest` — returns `last_modified` timestamps and `counts` per resource type (gigs, songs, venues) for the current band.
+- `GET /api/mobile/sync/manifest` — returns `last_modified` timestamps and `counts` per resource type for the current band (songs/venues count active records only) plus `pending_deletions` (undrained tombstones).
 - `GET /api/mobile/sync/delta?since=<ISO8601>` — returns records updated after `since` (defaults to 24 hours ago). Hard-capped at 100 gigs, 100 songs, 50 venues per response.
 
-Delta records include an `action` field (currently always `"update"`). Both endpoints wrap responses in `{ "data": ... }`.
+Records in `changes` include an `action` field (currently always `"update"`). Both endpoints wrap responses in `{ "data": ... }`.
+
+### Deletion propagation (tombstones)
+
+Hard-deleted gigs and archived or destroyed songs/venues never appear in `changes` — clients learn about them from the `deletions` array, backed by the `sync_deletions` table:
+
+- Gig destroy → one tombstone for the gig's band.
+- Song archive or destroy → one tombstone per band sharing the song (songs are many-to-many via `songs_bands`; archive is global, and the tombstones mirror that quirk).
+- Venue archive or destroy → one tombstone for the venue's band.
+- Unarchive removes the tombstone — the record re-enters via `changes` on its next update.
+
+```json
+{
+  "data": {
+    "since": "2026-12-22T10:00:00Z",
+    "generated_at": "2026-12-22T10:05:00Z",
+    "full_sync_required": false,
+    "changes": {
+      "gigs": [{ "id": 1, "name": "...", "action": "update" }],
+      "songs": [{ "id": 2, "title": "...", "action": "update" }],
+      "venues": [{ "id": 3, "name": "...", "action": "update" }]
+    },
+    "deletions": [
+      { "resource_type": "gig", "resource_id": 42, "deleted_at": "2026-12-21T09:00:00Z" }
+    ]
+  }
+}
+```
 
 **Rules:**
 
 - Always include `generated_at` (ISO 8601) in sync responses.
 - Parse `since` with `Time.parse` and rescue `ArgumentError` with a 400.
 - Guard both endpoints with `require_api_auth` (they are mobile JWT endpoints) and check `current_band` presence.
+- Apply updates before deletions: if a resource appears in both `changes` and `deletions` in one response, the deletion wins — the client purges it.
+- `changes` for songs and venues include active records only (`.active` scope); archived records surface exclusively as deletions.
+- Tombstones are retained for 30 days, then pruned. When `since` predates the retention window the response sets `full_sync_required: true` — discard local state and resync from scratch instead of applying the delta.
 
 ## 8. Gig Mode Endpoints (Live Updates / Polling)
 

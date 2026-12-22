@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_18_115703) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_22_105221) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -22,9 +22,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_115703) do
     t.string "name", null: false
     t.text "notes"
     t.bigint "owner_id"
+    t.datetime "updated_at", null: false
     t.boolean "public_schedule_enabled", default: false
     t.string "slug"
-    t.datetime "updated_at", null: false
     t.string "logo_filename"
     t.boolean "show_band_name", default: true, null: false
     t.boolean "public_songs_enabled", default: false
@@ -55,14 +55,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_115703) do
   create_table "gig_songs", force: :cascade do |t|
     t.datetime "created_at", null: false
     t.integer "gig_id", null: false
-    t.boolean "has_transition", default: false
     t.integer "position", null: false
     t.integer "set_number", default: 1, null: false
     t.integer "song_id", null: false
+    t.datetime "updated_at", null: false
+    t.boolean "has_transition", default: false
+    t.string "transition_type"
     t.text "transition_notes"
     t.integer "transition_timing"
-    t.string "transition_type"
-    t.datetime "updated_at", null: false
     t.index ["gig_id", "set_number", "position"], name: "index_gig_songs_on_gig_id_and_set_number_and_position"
     t.index ["gig_id"], name: "index_gig_songs_on_gig_id"
     t.index ["position"], name: "index_gig_songs_on_position"
@@ -73,14 +73,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_115703) do
   create_table "gigs", force: :cascade do |t|
     t.integer "band_id", null: false
     t.datetime "created_at", null: false
-    t.datetime "end_time"
     t.string "name", null: false
     t.text "notes"
     t.date "performance_date"
-    t.boolean "private_event", default: false, null: false
-    t.datetime "start_time"
     t.datetime "updated_at", null: false
     t.integer "venue_id"
+    t.datetime "start_time"
+    t.datetime "end_time"
+    t.boolean "private_event", default: false, null: false
     t.index ["band_id", "performance_date"], name: "index_gigs_on_band_id_and_performance_date"
     t.index ["band_id"], name: "index_gigs_on_band_id"
     t.index ["name"], name: "index_gigs_on_name"
@@ -253,9 +253,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_115703) do
 
   create_table "songs_bands", id: false, force: :cascade do |t|
     t.bigint "band_id", null: false
+    t.bigint "song_id", null: false
     t.boolean "practice_state", default: false, null: false
     t.datetime "practice_state_updated_at", precision: nil
-    t.bigint "song_id", null: false
     t.integer "votes_count", default: 0, null: false
     t.date "votes_date"
     t.integer "total_votes_count", default: 0, null: false
@@ -267,6 +267,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_115703) do
     t.index ["total_votes_count"], name: "index_songs_bands_on_total_votes_count"
     t.index ["votes_count"], name: "index_songs_bands_on_votes_count"
     t.index ["votes_date"], name: "index_songs_bands_on_votes_date"
+  end
+
+  create_table "sync_deletions", force: :cascade do |t|
+    t.bigint "band_id", null: false
+    t.string "resource_type", null: false
+    t.bigint "resource_id", null: false
+    t.datetime "deleted_at", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["band_id", "deleted_at"], name: "index_sync_deletions_on_band_id_and_deleted_at"
+    t.index ["band_id"], name: "index_sync_deletions_on_band_id"
   end
 
   create_table "user_bands", force: :cascade do |t|
@@ -285,21 +296,21 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_115703) do
 
   create_table "users", force: :cascade do |t|
     t.datetime "created_at", null: false
-    t.string "display_name"
     t.string "email"
     t.integer "failed_attempts_count", default: 0, null: false
     t.datetime "last_failed_attempt_at", precision: nil
     t.integer "last_selected_band_id"
     t.datetime "locked_at", precision: nil
-    t.string "oauth_email"
-    t.string "oauth_provider"
-    t.string "oauth_uid"
-    t.string "oauth_username"
     t.string "password_digest"
-    t.boolean "public_profile_enabled", default: false, null: false
-    t.string "slug"
     t.datetime "updated_at", null: false
     t.string "username", null: false
+    t.string "oauth_provider"
+    t.string "oauth_uid"
+    t.string "oauth_email"
+    t.string "oauth_username"
+    t.string "display_name"
+    t.boolean "public_profile_enabled", default: false, null: false
+    t.string "slug"
     t.index ["email"], name: "index_users_on_email", unique: true
     t.index ["last_selected_band_id"], name: "index_users_on_last_selected_band_id"
     t.index ["locked_at"], name: "index_users_on_locked_at"
@@ -349,6 +360,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_115703) do
   add_foreign_key "songs", "song_catalogs"
   add_foreign_key "songs_bands", "bands"
   add_foreign_key "songs_bands", "songs"
+  add_foreign_key "sync_deletions", "bands"
   add_foreign_key "user_bands", "bands"
   add_foreign_key "user_bands", "users"
   add_foreign_key "users", "bands", column: "last_selected_band_id"

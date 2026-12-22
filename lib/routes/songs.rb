@@ -333,9 +333,9 @@ class Routes::Songs < Sinatra::Base
     # Clean up associations before deleting the song
     song.gig_songs.destroy_all
 
-    # Remove the song from all bands (many-to-many relationship)
-    song.band_ids = []
-
+    # song_bands join rows and delta tombstones are handled inside
+    # Song#destroy (see lib/models/song.rb). Do NOT clear band_ids here
+    # first — the tombstone hooks need to see which bands shared the song.
     song.destroy
 
     redirect '/songs'

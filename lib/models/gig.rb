@@ -20,4 +20,14 @@ class Gig < ActiveRecord::Base
   scope :chronological, -> { order(:performance_date) }
   scope :reverse_chronological, -> { order(performance_date: :desc) }
   scope :public_events, -> { where(private_event: false) }
+
+  # Gigs are hard-deleted; the tombstone is the only trace left for
+  # delta-sync clients (docs/api-contracts-guidelines.md section 7).
+  after_destroy :record_sync_tombstone
+
+  private
+
+  def record_sync_tombstone
+    SyncDeletion.record!(band_id: band_id, resource_type: 'gig', resource_id: id)
+  end
 end

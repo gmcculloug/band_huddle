@@ -27,6 +27,7 @@ class Band < ActiveRecord::Base
   has_many :owners, through: :owner_user_bands, source: :user
   has_many :google_calendar_events, dependent: :destroy
   has_many :practices, dependent: :destroy
+  has_many :sync_deletions, dependent: :destroy
   
   validates :name, presence: true
   validates :name, uniqueness: true

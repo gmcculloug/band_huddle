@@ -111,6 +111,16 @@ This provides:
 - Provide a separate route/view for archived records (e.g., `GET /songs/archived`)
 - Archive/unarchive via POST routes: `POST /things/:id/archive`, `POST /things/:id/unarchive`
 
+## Delta-Sync Tombstones (`sync_deletions`)
+
+Archiving or destroying a `Song`/`Venue`, or destroying a `Gig`, writes a tombstone so mobile delta-sync clients can purge their local copy. API semantics live in `docs/api-contracts-guidelines.md` §7; the database side:
+
+- Rows are `(band_id FK, resource_type, resource_id, deleted_at)` plus timestamps, indexed on `[:band_id, :deleted_at]`.
+- `resource_id` carries **no foreign key** — the referenced row is already gone (hard delete) or archived, and a FK would cascade the tombstone away.
+- Writes happen in model hooks (`Gig` after_destroy, `Song`/`Venue` archive!/unarchive!/destroy hooks), so every caller is covered — no route-level bookkeeping.
+- `Song` tombstones are per-band via `songs_bands` (song archive is global; the tombstones mirror that quirk). Unarchive clears them.
+- Rows are retained 30 days, then pruned. `SyncDeletion.prune_stale_rows!` fires probabilistically on write (same pattern as `LoginAttempt`) — this app has no background jobs.
+
 ## Join Tables
 
 ### `songs_bands` (no surrogate key)
@@ -125,6 +135,7 @@ self.primary_key = nil
 - Uses composite uniqueness: `index [:song_id, :band_id], unique: true`
 - Carries extra data: `practice_state` (boolean), `practice_state_updated_at` (timestamp)
 - Updates use `update_all` on the WHERE clause since there is no `id`: `self.class.where(song_id: ..., band_id: ...).update_all(...)`
+- Keyless rows also cannot be destroyed one-by-one — `record.destroy` builds `DELETE ... WHERE "" IS NULL`, a syntax error. Bulk-delete with `where(...).delete_all`. `Song#destroy` clears its join rows this way in a `prepend: true` `before_destroy`, so the association's `dependent: :destroy` callback finds nothing to destroy.
 
 ### `user_bands` (has surrogate key)
 

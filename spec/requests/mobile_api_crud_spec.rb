@@ -399,7 +399,9 @@ RSpec.describe 'Mobile API CRUD', type: :request do
       expect(last_response.status).to eq(200)
       manifest = JSON.parse(last_response.body)['data']
       expect(manifest['band_id']).to eq(band.id)
-      expect(manifest['counts']).to eq({ 'gigs' => 1, 'songs' => 1, 'venues' => 0 })
+      expect(manifest['counts']).to eq(
+        'gigs' => 1, 'songs' => 1, 'venues' => 0, 'pending_deletions' => 0
+      )
       expect(manifest['last_modified']['gigs']).to be_present
       expect(manifest['generated_at']).to be_present
     end

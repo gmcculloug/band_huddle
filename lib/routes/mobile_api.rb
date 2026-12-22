@@ -1232,8 +1232,9 @@ class Routes::MobileAPI < Sinatra::Base
         },
         counts: {
           gigs: filter_by_current_band(Gig).count,
-          songs: filter_by_current_band(Song).count,
-          venues: filter_by_current_band(Venue).count
+          songs: filter_by_current_band(Song).active.count,
+          venues: filter_by_current_band(Venue).active.count,
+          pending_deletions: SyncDeletion.pending_count(current_band)
         },
         generated_at: Time.current.iso8601
       }
@@ -1259,20 +1260,38 @@ class Routes::MobileAPI < Sinatra::Base
     begin
       since = params[:since] ? Time.parse(params[:since]) : 24.hours.ago
 
+      # Clients polling less often than the tombstone retention window may
+      # have missed tombstones that were already pruned; they must resync
+      # from scratch instead of applying this delta.
+      full_sync_required = since < SyncDeletion.retention_floor
+
       # Get updated gigs
       updated_gigs = filter_by_current_band(Gig).where('updated_at > ?', since)
                                                  .includes(:venue, gig_songs: :song)
                                                  .limit(100)
 
-      # Get updated songs
-      updated_songs = filter_by_current_band(Song).where('songs.updated_at > ?', since).limit(100)
+      # Get updated songs. Archived songs are dead to the band — they arrive
+      # via the deletions feed, never as updates.
+      updated_songs = filter_by_current_band(Song).active.where('songs.updated_at > ?', since).limit(100)
 
       # Get updated venues
-      updated_venues = filter_by_current_band(Venue).where('updated_at > ?', since).limit(50)
+      updated_venues = filter_by_current_band(Venue).active.where('venues.updated_at > ?', since).limit(50)
+
+      # Tombstones: records the client should purge. Clients apply changes
+      # first, then deletions — if a resource appears in both, the deletion
+      # wins (docs/api-contracts-guidelines.md section 7).
+      deletions = SyncDeletion.for_band_since(current_band, since).map do |tombstone|
+        {
+          resource_type: tombstone.resource_type,
+          resource_id: tombstone.resource_id,
+          deleted_at: tombstone.deleted_at.iso8601
+        }
+      end
 
       delta_data = {
         since: since.iso8601,
         generated_at: Time.current.iso8601,
+        full_sync_required: full_sync_required,
         changes: {
           gigs: updated_gigs.map { |gig|
             {
@@ -1303,7 +1322,8 @@ class Routes::MobileAPI < Sinatra::Base
               action: 'update'
             }
           }
-        }
+        },
+        deletions: deletions
       }
 
       { data: delta_data }.to_json
