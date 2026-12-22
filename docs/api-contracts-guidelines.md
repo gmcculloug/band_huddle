@@ -326,16 +326,25 @@ All endpoints follow the rules in this document: `require_api_auth`, client-supp
 |---|---|
 | Auth (#14–#16) | `POST /auth/token`, `POST /auth/oauth`, `POST /auth/refresh`, `POST /auth/revoke`, `GET /auth/validate` |
 | Gigs | `GET /gigs`, `GET /gigs/:id`, `POST /gigs`, `PUT /gigs/:id`, `DELETE /gigs/:id` |
+| Setlists (#27) | `POST /gigs/:id/songs`, `DELETE /gigs/:id/songs/:gig_song_id`, `POST /gigs/:id/songs/reorder`, `PATCH /gigs/:id/songs/:gig_song_id/transition`, `POST /gigs/:id/setlist/copy_from` |
 | Gig Mode (#21) | `GET /gigs/:id/gig_mode`, `GET /gigs/:id/live_updates`, `GET /gigs/:id/navigation`, `POST /gigs/:gig_id/songs/:song_id/practice_state` |
 | Songs | `GET /songs`, `GET /songs/:id`, `POST /songs`, `PUT /songs/:id` |
 | Venues (read) | `GET /venues`, `GET /venues/:id` |
 | Sync (#17) | `GET /sync/manifest`, `GET /sync/delta` (tombstone `deletions`, `full_sync_required`) |
 
+#### Setlist write semantics (#27)
+
+Every setlist write returns the full updated setlist in `data` (same `sets` shape as `GET /gigs/:id`, with `gig_song_id` per row) and bumps the gig's `updated_at` so `/sync/delta` picks the gig up.
+
+- `POST /gigs/:id/songs` — `set_number` defaults to 1, `position` defaults to the end of that set; an explicit position inserts and shifts later rows down.
+- `POST /gigs/:id/songs/reorder` — full replacement (web `update_songs` semantics): `items` **is** the setlist. Rows are addressed by `gig_song_id` and recreated with new ids; the response carries the new ones. Transition flags carry over; positions run 1..n in item order within each set. All-or-nothing.
+- `PATCH /gigs/:id/songs/:gig_song_id/transition` — `has_transition` required; `transition_type` / `transition_notes` / `transition_timing` are written when their keys are present (blank clears) and left untouched when absent. The last song in a set cannot carry a transition — forced off, mirroring web `toggle_transition`.
+- `POST /gigs/:id/setlist/copy_from` — both gigs must be in the current band (a cross-band source is a 404); the target must have no songs; transitions are not copied (web `copy_to_gig` parity).
+
 ### Planned
 
 | Area | Ticket | Endpoints |
 |---|---|---|
-| Setlists | #27 | `POST /gigs/:id/songs`, `DELETE /gigs/:id/songs/:gig_song_id`, `POST /gigs/:id/songs/reorder`, `PATCH /gigs/:id/songs/:gig_song_id/transition`, `POST /gigs/:id/setlist/copy_from` |
 | Venues (write) | #28 | `POST /venues`, `PUT /venues/:id`, `POST /venues/:id/archive`, `POST /venues/:id/unarchive`, `DELETE /venues/:id` |
 | Practices | #29 | `GET /practices?scope=upcoming\|past`, `POST /practices`, `GET /practices/:id`, `PUT /practices/:id`, `DELETE /practices/:id`, `POST /practices/:id/availability`, `POST /practices/:id/finalize`, `POST /practices/:id/reopen` — plus `practices` in manifest/delta + destroy tombstones |
 | Calendar | #30 | `GET /calendar?start=&end=`, `GET /blackout_dates?start=&end=`, `POST /blackout_dates`, `POST /blackout_dates/bulk`, `DELETE /blackout_dates/bulk`, `DELETE /blackout_dates/:date` (blackout dates are **user-scoped**) |

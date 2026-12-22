@@ -617,6 +617,266 @@ class Routes::MobileAPI < Sinatra::Base
   end
 
   # ============================================================================
+  # MOBILE SETLIST API (gig_songs management, issue #27)
+  # ============================================================================
+
+  # Setlist writes operate on a gig's gig_songs rows: add, remove, reorder,
+  # transition flags, and copy-from. Every successful write touches the gig's
+  # updated_at so /sync/delta picks the gig up, and every success response
+  # carries the full updated setlist (setlist_data below) so the client
+  # re-renders without a refetch. Rows are addressed by gig_song_id (returned
+  # by GET /gigs/:id and these responses) except adds, which address songs.
+
+  # Add a song to a set. set_number defaults to 1; position defaults to the
+  # end of that set; an explicit position inserts and shifts later rows down.
+  post '/api/mobile/gigs/:id/songs' do
+    require_api_auth
+    content_type :json
+
+    begin
+      gig = filter_by_current_band(Gig).find(params[:id])
+
+      unless params[:song_id].present?
+        status 400
+        return { error: 'song_id is required' }.to_json
+      end
+
+      song = filter_by_current_band(Song).find(params[:song_id])
+
+      set_number = params[:set_number].present? ? params[:set_number].to_i : 1
+      existing_count = gig.gig_songs.where(set_number: set_number).count
+      position = params[:position].present? ? params[:position].to_i : existing_count + 1
+
+      unless position.between?(1, existing_count + 1)
+        status 422
+        return { error: "position must be between 1 and #{existing_count + 1}" }.to_json
+      end
+
+      ActiveRecord::Base.transaction do
+        if position <= existing_count
+          # Open the slot by shifting later rows down. update_column skips
+          # the model-level position uniqueness check (the DB index on
+          # gig_id/set_number/position is not unique); descending order
+          # keeps intermediate states collision-free anyway.
+          gig.gig_songs.where(set_number: set_number)
+              .where('position >= ?', position)
+              .order(position: :desc)
+              .each { |row| row.update_column(:position, row.position + 1) }
+        end
+
+        gig.gig_songs.create!(song: song, set_number: set_number, position: position)
+        gig.touch
+      end
+
+      { success: true, data: setlist_data(gig) }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Gig or song not found' }.to_json
+    rescue ActiveRecord::RecordInvalid => e
+      status 422
+      { error: 'Validation failed', details: e.record.errors.full_messages }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to add song to setlist' }.to_json
+    end
+  end
+
+  # Remove one setlist row and compact positions within its set.
+  delete '/api/mobile/gigs/:id/songs/:gig_song_id' do
+    require_api_auth
+    content_type :json
+
+    begin
+      gig = filter_by_current_band(Gig).find(params[:id])
+      gig_song = gig.gig_songs.find(params[:gig_song_id])
+
+      ActiveRecord::Base.transaction do
+        set_number = gig_song.set_number
+        gig_song.destroy
+        gig.gig_songs.where(set_number: set_number).order(:position).each_with_index do |row, index|
+          next if row.position == index + 1
+          row.update_column(:position, index + 1)
+        end
+        gig.touch
+      end
+
+      { success: true, data: setlist_data(gig) }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Gig or setlist entry not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to remove song from setlist' }.to_json
+    end
+  end
+
+  # Full-list replacement, mirroring the web update_songs semantics: the
+  # items array IS the new setlist. Rows are addressed by gig_song_id and
+  # recreated, so gig_song_ids change — the response carries the full
+  # updated setlist so the client can replace its local ids. Positions run
+  # 1..n in item order within each set (an explicit position field sorts
+  # within the set). Transition flags carry over. All-or-nothing: a bad
+  # item rolls the setlist back untouched.
+  post '/api/mobile/gigs/:id/songs/reorder' do
+    require_api_auth
+    content_type :json
+
+    begin
+      gig = filter_by_current_band(Gig).find(params[:id])
+      items = params[:items]
+
+      unless items.is_a?(Array)
+        status 400
+        return { error: 'items must be an array' }.to_json
+      end
+
+      existing_rows = gig.gig_songs.index_by(&:id)
+
+      unless items.all? { |item| item.is_a?(Hash) && existing_rows[item['gig_song_id'].to_i] }
+        status 422
+        return { error: 'items must reference setlist entries in this gig' }.to_json
+      end
+
+      ActiveRecord::Base.transaction do
+        gig.gig_songs.destroy_all
+
+        items.group_by { |item| item['set_number'].to_i }.each do |set_number, set_items|
+          ordered = set_items.each_with_index
+                             .sort_by { |item, index| [item['position'].present? ? item['position'].to_i : index + 1, index] }
+                             .map(&:first)
+
+          ordered.each_with_index do |item, index|
+            source = existing_rows[item['gig_song_id'].to_i]
+            gig.gig_songs.create!(
+              song_id: source.song_id,
+              set_number: set_number,
+              position: index + 1,
+              has_transition: source.has_transition,
+              transition_type: source.transition_type,
+              transition_notes: source.transition_notes,
+              transition_timing: source.transition_timing
+            )
+          end
+        end
+
+        gig.touch
+      end
+
+      { success: true, data: setlist_data(gig) }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Gig not found' }.to_json
+    rescue ActiveRecord::RecordInvalid => e
+      status 422
+      { error: 'Validation failed', details: e.record.errors.full_messages }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to reorder setlist' }.to_json
+    end
+  end
+
+  # Set transition flags on one setlist row. has_transition is required;
+  # transition_type / transition_notes / transition_timing are written when
+  # their keys are present in the request (blank clears) and left untouched
+  # when absent. Mirrors the web toggle rule (GigSong#can_have_transition?):
+  # the last song in a set cannot carry a transition, so has_transition is
+  # forced off for it regardless of what was requested.
+  patch '/api/mobile/gigs/:id/songs/:gig_song_id/transition' do
+    require_api_auth
+    content_type :json
+
+    begin
+      gig = filter_by_current_band(Gig).find(params[:id])
+      gig_song = gig.gig_songs.find(params[:gig_song_id])
+
+      if params[:has_transition].to_s.strip.empty?
+        status 400
+        return { error: 'has_transition is required' }.to_json
+      end
+
+      has_transition = params[:has_transition] == true || params[:has_transition] == 'true'
+
+      transition_attrs = { has_transition: has_transition }
+      transition_attrs[:transition_type] = params[:transition_type].presence if params.key?(:transition_type)
+      transition_attrs[:transition_notes] = params[:transition_notes].presence if params.key?(:transition_notes)
+      if params.key?(:transition_timing)
+        transition_attrs[:transition_timing] = params[:transition_timing].present? ? params[:transition_timing].to_i : nil
+      end
+
+      transition_attrs[:has_transition] = false if has_transition && !gig_song.can_have_transition?
+
+      if gig_song.update(transition_attrs)
+        gig.touch
+        { success: true, data: setlist_data(gig) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: gig_song.errors.full_messages }.to_json
+      end
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Gig or setlist entry not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to update transition' }.to_json
+    end
+  end
+
+  # Copy another gig's setlist onto this gig. Both gigs must belong to the
+  # current band — the source lookup goes through filter_by_current_band,
+  # so a cross-band source is a 404, not a leak. Mirrors the web
+  # copy_to_gig: the target must have no songs yet, and transition flags
+  # are not copied.
+  post '/api/mobile/gigs/:id/setlist/copy_from' do
+    require_api_auth
+    content_type :json
+
+    begin
+      target_gig = filter_by_current_band(Gig).find(params[:id])
+
+      unless params[:source_gig_id].present?
+        status 400
+        return { error: 'source_gig_id is required' }.to_json
+      end
+
+      source_gig = filter_by_current_band(Gig).find(params[:source_gig_id])
+
+      if target_gig.id == source_gig.id
+        status 422
+        return { error: 'Cannot copy a setlist onto itself' }.to_json
+      end
+
+      if target_gig.gig_songs.exists?
+        status 422
+        return { error: 'Gig already has songs assigned' }.to_json
+      end
+
+      ActiveRecord::Base.transaction do
+        source_gig.gig_songs.order(:set_number, :position).each do |source_gig_song|
+          target_gig.gig_songs.create!(
+            song_id: source_gig_song.song_id,
+            set_number: source_gig_song.set_number,
+            position: source_gig_song.position
+          )
+        end
+        target_gig.touch
+      end
+
+      { success: true, data: setlist_data(target_gig) }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Gig not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to copy setlist' }.to_json
+    end
+  end
+
+  # ============================================================================
   # GIG MODE API
   # ============================================================================
 
@@ -1356,6 +1616,50 @@ class Routes::MobileAPI < Sinatra::Base
 
     parts = duration.split(':').map(&:to_i)
     (parts[0] * 60) + parts[1]
+  end
+
+  # Setlist summary returned by every setlist write endpoint (issue #27):
+  # the gig's sets keyed by set number, mirroring the `sets` shape of
+  # GET /api/mobile/gigs/:id (song id under `id`, row id under
+  # `gig_song_id`) so the client re-renders from one shape everywhere.
+  # Built from a fresh query — the calling route may have just mutated the
+  # association's loaded target.
+  def setlist_data(gig)
+    rows = gig.gig_songs.includes(:song).order(:set_number, :position).to_a
+    gig_songs_by_set = rows.group_by(&:set_number)
+
+    sets = {}
+    gig_songs_by_set.each do |set_number, set_rows|
+      sets[set_number] = {
+        number: set_number,
+        song_count: set_rows.count,
+        songs: set_rows.map do |gig_song|
+          song = gig_song.song
+          {
+            id: song.id,
+            gig_song_id: gig_song.id,
+            position: gig_song.position,
+            title: song.title,
+            artist: song.artist,
+            key: song.key,
+            duration: song.duration,
+            has_transition: gig_song.has_transition,
+            transition_type: gig_song.transition_type,
+            transition_timing: gig_song.transition_timing,
+            transition_notes: gig_song.transition_notes,
+            updated_at: gig_song.updated_at.iso8601
+          }
+        end
+      }
+    end
+
+    {
+      gig_id: gig.id,
+      sets: sets,
+      total_songs: rows.count,
+      sets_count: gig_songs_by_set.keys.map(&:to_i).max || 0,
+      updated_at: gig.updated_at.iso8601
+    }
   end
 
   def calculate_gig_duration(songs)
