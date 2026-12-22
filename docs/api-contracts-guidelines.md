@@ -313,3 +313,41 @@ Group routes by section with comment banners:
 ```
 
 Keep private helper methods at the bottom of the class. If a helper is shared across surfaces, place it in `lib/helpers/application_helpers.rb`.
+
+## 14. Mobile v1 Endpoint Catalog (Parity Plan)
+
+Decision (#19): the iOS app is a **full-featured client**, not a read-only companion. Every web feature gets a mobile JWT equivalent unless explicitly deferred. This catalog is the single source of truth for the target `/api/mobile/v1` surface — each feature ticket below updates its rows from **planned** to **shipped** as it lands.
+
+All endpoints follow the rules in this document: `require_api_auth`, client-supplied `band_id` (session fallback), `{ data:, meta: }` envelope, `filter_by_current_band` scoping, paginated lists (§6), `updated_at` on payloads. New endpoints are **additive to v1** (§11) — breaking changes go to `/api/mobile/v2/*`.
+
+### Shipped
+
+| Area | Endpoints |
+|---|---|
+| Auth (#14–#16) | `POST /auth/token`, `POST /auth/oauth`, `POST /auth/refresh`, `POST /auth/revoke`, `GET /auth/validate` |
+| Gigs | `GET /gigs`, `GET /gigs/:id`, `POST /gigs`, `PUT /gigs/:id`, `DELETE /gigs/:id` |
+| Gig Mode (#21) | `GET /gigs/:id/gig_mode`, `GET /gigs/:id/live_updates`, `GET /gigs/:id/navigation`, `POST /gigs/:gig_id/songs/:song_id/practice_state` |
+| Songs | `GET /songs`, `GET /songs/:id`, `POST /songs`, `PUT /songs/:id` |
+| Venues (read) | `GET /venues`, `GET /venues/:id` |
+| Sync (#17) | `GET /sync/manifest`, `GET /sync/delta` (tombstone `deletions`, `full_sync_required`) |
+
+### Planned
+
+| Area | Ticket | Endpoints |
+|---|---|---|
+| Setlists | #27 | `POST /gigs/:id/songs`, `DELETE /gigs/:id/songs/:gig_song_id`, `POST /gigs/:id/songs/reorder`, `PATCH /gigs/:id/songs/:gig_song_id/transition`, `POST /gigs/:id/setlist/copy_from` |
+| Venues (write) | #28 | `POST /venues`, `PUT /venues/:id`, `POST /venues/:id/archive`, `POST /venues/:id/unarchive`, `DELETE /venues/:id` |
+| Practices | #29 | `GET /practices?scope=upcoming\|past`, `POST /practices`, `GET /practices/:id`, `PUT /practices/:id`, `DELETE /practices/:id`, `POST /practices/:id/availability`, `POST /practices/:id/finalize`, `POST /practices/:id/reopen` — plus `practices` in manifest/delta + destroy tombstones |
+| Calendar | #30 | `GET /calendar?start=&end=`, `GET /blackout_dates?start=&end=`, `POST /blackout_dates`, `POST /blackout_dates/bulk`, `DELETE /blackout_dates/bulk`, `DELETE /blackout_dates/:date` (blackout dates are **user-scoped**) |
+| Bands (core) | #31 | `GET /bands`, `POST /bands`, `GET /bands/:id`, `PUT /bands/:id`, `DELETE /bands/:id`, `POST /bands/:id/members`, `DELETE /bands/:id/members/:user_id`, `PATCH /bands/:id/members/:user_id`, `POST /bands/:id/transfer_ownership`, `POST /bands/:id/copy_songs` |
+| Band settings | #32 | `PUT /bands/:id/settings/google_calendar`, `POST /bands/:id/google_calendar/test`, `POST /bands/:id/google_calendar/sync`, `PUT /bands/:id/settings/public_schedule`, `PUT /bands/:id/settings/public_songs`, `PUT /bands/:id/settings/social_media` |
+| Profile / account | #33 | `GET /profile`, `PUT /profile`, `POST /profile/change_password` (revokes refresh tokens), `PUT /profile/settings/public`, `GET /profile/slug_availability`, `DELETE /account` (revokes refresh tokens; mirrors web ownership handoff) |
+| Signup | #34 | `POST /auth/signup` — user-entered `account_creation_code`; the creation secret never ships in the app binary |
+| Recommendations | #35 | `GET /song_recommendations?status=`, `POST /song_recommendations/:id/approve`, `POST /song_recommendations/:id/reject` (fan submission stays on the public web) |
+
+### Explicitly deferred (web-only)
+
+- Organizer bulk-editing of other members' practice availability (`POST /practices/:id/responses`) — members self-report on mobile.
+- Cross-band venue copy utility (`copy_venues`).
+- Gig print view (`/gigs/:id/print`).
+- Fan-facing recommendation submission — lives on the public web pages by design.
