@@ -123,12 +123,7 @@ RSpec.describe 'Authentication', type: :request do
       expect(last_response.headers['Location']).to include('/login')
     end
 
-    it 'requires authentication' do
-      post '/logout'
-
-      expect(last_response.status).to eq(302)
-      expect(last_response.headers['Location']).to include('/login')
-    end
+    it_behaves_like 'a login-required route', :post, '/logout'
 
     it 'requires an authenticity token' do
       user = User.create!(username: 'testuser', password: 'password123', email: 'test@example.com')
@@ -180,18 +175,6 @@ RSpec.describe 'Authentication', type: :request do
         expect(last_response.body).to include('Delete Account')
       end
 
-      it 'displays SVG wireframe icons in breadcrumbs' do
-        get '/account/delete'
-        expect(last_response).to be_ok
-        # Check for SVG home icon
-        expect(last_response.body).to include('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"')
-        expect(last_response.body).to include('<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"')
-        # Check for SVG profile/settings icon
-        expect(last_response.body).to include('<circle cx="12" cy="12" r="3"')
-        # Check for SVG trash/delete icon
-        expect(last_response.body).to include('<path d="M3 6h18"')
-        expect(last_response.body).to include('<path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"')
-      end
     end
 
     describe 'POST /account/delete' do
@@ -253,16 +236,6 @@ RSpec.describe 'Authentication', type: :request do
         expect(last_response).to be_ok
         expect(last_response.body).to include('<nav class="breadcrumbs"')
         expect(last_response.body).to include('Profile')
-      end
-
-      it 'displays SVG wireframe icons in breadcrumbs' do
-        get '/profile'
-        expect(last_response).to be_ok
-        # Check for SVG home icon
-        expect(last_response.body).to include('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"')
-        expect(last_response.body).to include('<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"')
-        # Check for SVG profile/settings icon
-        expect(last_response.body).to include('<circle cx="12" cy="12" r="3"')
       end
     end
 

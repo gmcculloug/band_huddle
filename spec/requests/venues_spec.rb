@@ -9,16 +9,8 @@ RSpec.describe 'Venues API', type: :request do
     # UserBand relationships are automatically created by the band factory
   end
   
-  def login_as(user, band)
-    # Use the test auth route for authentication
-    post '/test_auth', user_id: user.id, band_id: band.id
-  end
   describe 'GET /venues' do
-    it 'redirects to login when not authenticated' do
-      get '/venues'
-      expect(last_response).to be_redirect
-      expect(last_response.location).to end_with('/login')
-    end
+    it_behaves_like 'a login-required route', :get, '/venues'
 
     it 'redirects to create first band when user has no bands' do
       # Login without any bands
@@ -73,11 +65,7 @@ RSpec.describe 'Venues API', type: :request do
   end
 
   describe 'GET /venues/new' do
-    it 'requires authentication and band selection' do
-      get '/venues/new'
-      expect(last_response).to be_redirect
-      expect(last_response.location).to end_with('/login')
-    end
+    it_behaves_like 'a login-required route', :get, '/venues/new'
 
     it 'displays the new venue form when authenticated' do
       login_as(user, band)
@@ -253,11 +241,9 @@ RSpec.describe 'Venues API', type: :request do
 
   describe 'Venue Copying' do
     describe 'GET /bands/:band_id/copy_venues' do
-      it 'requires authentication' do
-        get "/bands/#{band.id}/copy_venues"
-        expect(last_response).to be_redirect
-        expect(last_response.location).to end_with('/login')
-      end
+      # require_login runs before the record lookup, so a placeholder id
+      # exercises this route's guard
+      it_behaves_like 'a login-required route', :get, '/bands/999/copy_venues'
 
       it 'displays venues from other bands user is a member of' do
         login_as(user, band)
@@ -331,13 +317,9 @@ RSpec.describe 'Venues API', type: :request do
 
   describe 'Single Venue Copying' do
     describe 'GET /venues/:venue_id/copy' do
-      it 'requires authentication' do
-        venue = create(:venue, band: band)
-        
-        get "/venues/#{venue.id}/copy"
-        expect(last_response).to be_redirect
-        expect(last_response.location).to end_with('/login')
-      end
+      # require_login runs before the record lookup, so a placeholder id
+      # exercises this route's guard
+      it_behaves_like 'a login-required route', :get, '/venues/999/copy'
 
       it 'displays copy form for venue with available target bands' do
         login_as(user, band)
@@ -525,12 +507,7 @@ RSpec.describe 'Venues API', type: :request do
     end
 
     describe 'GET /venues/archived' do
-      it 'requires authentication' do
-        get '/venues/archived'
-
-        expect(last_response).to be_redirect
-        expect(last_response.location).to end_with('/login')
-      end
+      it_behaves_like 'a login-required route', :get, '/venues/archived'
 
       it 'shows only archived venues for current band' do
         login_as(user, band)

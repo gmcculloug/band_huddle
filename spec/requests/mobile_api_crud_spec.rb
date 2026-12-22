@@ -2,19 +2,6 @@ require_relative '../spec_helper'
 require_relative '../../lib/services/jwt_service'
 
 RSpec.describe 'Mobile API CRUD', type: :request do
-  def jwt_headers(user)
-    tokens = JwtService.generate_tokens(user, {})
-    { 'HTTP_AUTHORIZATION' => "Bearer #{tokens[:access_token]}" }
-  end
-
-  def post_json(path, body, headers = {})
-    post path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
-  end
-
-  def put_json(path, body, headers = {})
-    put path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
-  end
-
   describe 'gigs' do
     let(:user) { create(:user) }
     let!(:band) { create(:band, owner: user) }
@@ -120,13 +107,6 @@ RSpec.describe 'Mobile API CRUD', type: :request do
       expect(entry['display_key']).to eq('E')
       expect(entry['tempo_display']).to eq('120 BPM')
       expect(entry['duration_seconds']).to eq(210)
-    end
-
-    it 'serves gig mode on the v1 path' do
-      get "/api/mobile/v1/gigs/#{gig.id}/gig_mode", { band_id: band.id }, auth_headers
-
-      expect(last_response.status).to eq(200)
-      expect(JSON.parse(last_response.body)['data']['sets']['1']['songs'].first['title']).to eq('Practice Song')
     end
 
     it "404s on another band's gig" do

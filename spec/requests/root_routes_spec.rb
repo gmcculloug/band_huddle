@@ -6,12 +6,7 @@ RSpec.describe 'Root Routes', type: :request do
 
   describe 'GET /' do
     context 'when not logged in' do
-      it 'redirects to login' do
-        get '/'
-        
-        expect(last_response.status).to eq(302)
-        expect(last_response.location).to include('/login')
-      end
+      it_behaves_like 'a login-required route', :get, '/'
     end
 
     context 'when logged in but no bands' do

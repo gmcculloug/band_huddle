@@ -208,11 +208,6 @@ RSpec.describe 'Gigs API', type: :request do
       expect(last_response.body).to include(song2.title) # Available to add
       expect(last_response.body).to include(song1.title) # Already in gig, shown for management
     end
-
-    it 'returns 404 for non-existent gig' do
-      login_as(user, band)
-      expect { get '/gigs/999' }.to raise_error(ActiveRecord::RecordNotFound)
-    end
   end
 
   describe 'GET /gigs/:id/edit' do
@@ -226,11 +221,6 @@ RSpec.describe 'Gigs API', type: :request do
       expect(last_response.body).to include('Edit Gig')
       expect(last_response.body).to include('method="POST"')
       expect(last_response.body).to include('_method" value="PUT"')
-    end
-
-    it 'returns 404 for non-existent gig' do
-      login_as(user, band)
-      expect { get '/gigs/999/edit' }.to raise_error(ActiveRecord::RecordNotFound)
     end
   end
 
@@ -261,11 +251,6 @@ RSpec.describe 'Gigs API', type: :request do
       
       expect(last_response).to be_ok
       expect(last_response.body).to include("can't be blank")
-    end
-
-    it 'returns 404 for non-existent gig' do
-      login_as(user, band)
-      expect { put '/gigs/999', name: 'New Name' }.to raise_error(ActiveRecord::RecordNotFound)
     end
 
     it 'can mark a gig as private' do
@@ -310,10 +295,22 @@ RSpec.describe 'Gigs API', type: :request do
       expect(last_response).to be_redirect
       expect(last_response.location).to end_with('/gigs')
     end
+  end
 
-    it 'returns 404 for non-existent gig' do
+  describe 'non-existent gig id' do
+    it 'raises RecordNotFound for each gig route' do
       login_as(user, band)
-      expect { delete '/gigs/999' }.to raise_error(ActiveRecord::RecordNotFound)
+
+      [
+        [:get, '/gigs/999', {}],
+        [:get, '/gigs/999/edit', {}],
+        [:put, '/gigs/999', { name: 'New Name' }],
+        [:delete, '/gigs/999', {}]
+      ].each do |method, path, params|
+        expect {
+          send(method, path, params)
+        }.to raise_error(ActiveRecord::RecordNotFound), "expected RecordNotFound for #{method} #{path}"
+      end
     end
   end
 
@@ -680,34 +677,25 @@ RSpec.describe 'Gigs API', type: :request do
     end
 
     describe 'when user belongs to multiple bands' do
-      it 'allows access to gig from non-current band via GET /gigs/:id' do
+      it 'allows access to gigs from both member bands via GET show and edit' do
         gig_from_band_a = create(:gig, name: 'Band A Gig', band: band_a)
         gig_from_band_b = create(:gig, name: 'Band B Gig', band: band_b)
 
         # Login with band_a as current band
         login_as(user, band_a)
 
-        # Should be able to access gig from band_b
-        get "/gigs/#{gig_from_band_b.id}"
-        expect(last_response).to be_ok
-        expect(last_response.body).to include('Band B Gig')
-
-        # Should still be able to access gig from current band
-        get "/gigs/#{gig_from_band_a.id}"
-        expect(last_response).to be_ok
-        expect(last_response.body).to include('Band A Gig')
-      end
-
-      it 'allows access to gig from non-current band via GET /gigs/:id/edit' do
-        gig_from_band_b = create(:gig, name: 'Band B Gig', band: band_b)
-
-        # Login with band_a as current band
-        login_as(user, band_a)
-
-        # Should be able to edit gig from band_b
-        get "/gigs/#{gig_from_band_b.id}/edit"
-        expect(last_response).to be_ok
-        expect(last_response.body).to include('Band B Gig')
+        [
+          # Show page for a gig in the non-current band (band_b)
+          ["/gigs/#{gig_from_band_b.id}", 'Band B Gig'],
+          # Show page for a gig in the current band (band_a)
+          ["/gigs/#{gig_from_band_a.id}", 'Band A Gig'],
+          # Edit page for a gig in the non-current band (band_b)
+          ["/gigs/#{gig_from_band_b.id}/edit", 'Band B Gig']
+        ].each do |path, marker|
+          get path
+          expect(last_response).to be_ok, "expected OK for GET #{path}"
+          expect(last_response.body).to include(marker), "expected body to include #{marker} for GET #{path}"
+        end
       end
 
       it 'allows access to gig from non-current band via PUT /gigs/:id' do
@@ -833,79 +821,26 @@ RSpec.describe 'Gigs API', type: :request do
     end
 
     describe 'denies access to gigs from non-member bands' do
-      it 'raises RecordNotFound for gig from band user is not a member of via GET /gigs/:id' do
+      it 'raises RecordNotFound for gig routes in a band the user is not a member of' do
         gig_from_other_band = create(:gig, name: 'Other Band Gig', band: other_band)
 
         # Login as user (who is only in band_a and band_b)
         login_as(user, band_a)
 
-        # Should not be able to access gig from other_band
-        expect {
-          get "/gigs/#{gig_from_other_band.id}"
-        }.to raise_error(ActiveRecord::RecordNotFound)
-      end
-
-      it 'raises RecordNotFound for gig from band user is not a member of via GET /gigs/:id/edit' do
-        gig_from_other_band = create(:gig, name: 'Other Band Gig', band: other_band)
-
-        # Login as user (who is only in band_a and band_b)
-        login_as(user, band_a)
-
-        # Should not be able to edit gig from other_band
-        expect {
-          get "/gigs/#{gig_from_other_band.id}/edit"
-        }.to raise_error(ActiveRecord::RecordNotFound)
-      end
-
-      it 'raises RecordNotFound for gig from band user is not a member of via PUT /gigs/:id' do
-        gig_from_other_band = create(:gig, name: 'Other Band Gig', band: other_band)
-
-        # Login as user (who is only in band_a and band_b)
-        login_as(user, band_a)
-
-        # Should not be able to update gig from other_band
-        expect {
-          put "/gigs/#{gig_from_other_band.id}", name: 'Updated Name'
-        }.to raise_error(ActiveRecord::RecordNotFound)
-      end
-
-      it 'raises RecordNotFound for gig from band user is not a member of via DELETE /gigs/:id' do
-        gig_from_other_band = create(:gig, name: 'Other Band Gig', band: other_band)
-
-        # Login as user (who is only in band_a and band_b)
-        login_as(user, band_a)
-
-        # Should not be able to delete gig from other_band
-        expect {
-          delete "/gigs/#{gig_from_other_band.id}"
-        }.to raise_error(ActiveRecord::RecordNotFound)
-      end
-
-      it 'raises RecordNotFound for utility routes with non-member band gig' do
-        gig_from_other_band = create(:gig, name: 'Other Band Gig', band: other_band)
-
-        # Login as user (who is only in band_a and band_b)
-        login_as(user, band_a)
-
-        # Print route
-        expect {
-          get "/gigs/#{gig_from_other_band.id}/print"
-        }.to raise_error(ActiveRecord::RecordNotFound)
-
-        # Gig mode route
-        expect {
-          get "/gigs/#{gig_from_other_band.id}/gig_mode"
-        }.to raise_error(ActiveRecord::RecordNotFound)
-
-        # Copy route
-        expect {
-          post "/gigs/#{gig_from_other_band.id}/copy"
-        }.to raise_error(ActiveRecord::RecordNotFound)
-
-        # Empty gigs route
-        expect {
-          get "/gigs/#{gig_from_other_band.id}/empty_gigs"
-        }.to raise_error(ActiveRecord::RecordNotFound)
+        [
+          [:get, "/gigs/#{gig_from_other_band.id}", {}],
+          [:get, "/gigs/#{gig_from_other_band.id}/edit", {}],
+          [:put, "/gigs/#{gig_from_other_band.id}", { name: 'Updated Name' }],
+          [:delete, "/gigs/#{gig_from_other_band.id}", {}],
+          [:get, "/gigs/#{gig_from_other_band.id}/print", {}],
+          [:get, "/gigs/#{gig_from_other_band.id}/gig_mode", {}],
+          [:post, "/gigs/#{gig_from_other_band.id}/copy", {}],
+          [:get, "/gigs/#{gig_from_other_band.id}/empty_gigs", {}]
+        ].each do |method, path, params|
+          expect {
+            send(method, path, params)
+          }.to raise_error(ActiveRecord::RecordNotFound), "expected RecordNotFound for #{method} #{path}"
+        end
       end
     end
 
@@ -922,15 +857,9 @@ RSpec.describe 'Gigs API', type: :request do
         expect(last_response.body).to include('Single Band Gig')
       end
 
-      it 'redirects to login when user is not logged in' do
-        gig = create(:gig, name: 'Some Gig', band: band_a)
-
-        # Not logged in
-        get "/gigs/#{gig.id}"
-
-        expect(last_response).to be_redirect
-        expect(last_response.location).to end_with('/login')
-      end
+      # require_login runs before the record lookup, so any id — even a
+      # nonexistent one — exercises this route's guard.
+      it_behaves_like 'a login-required route', :get, '/gigs/999'
     end
   end
 end

@@ -8,12 +8,7 @@ RSpec.describe 'Songs API', type: :request do
     # UserBand relationship is automatically created by the band factory
   end
   describe 'POST /songs/reset_votes' do
-    it 'requires authentication' do
-      post '/songs/reset_votes'
-
-      expect(last_response).to be_redirect
-      expect(last_response.location).to include('/login')
-    end
+    it_behaves_like 'a login-required route', :post, '/songs/reset_votes'
 
     it 'does not reset a band when the logged-in user is not a member' do
       outsider = create(:user)

@@ -2,11 +2,6 @@ require_relative '../spec_helper'
 require_relative '../../lib/services/jwt_service'
 
 RSpec.describe 'Mobile sync deletions', type: :request do
-  def jwt_headers(user)
-    tokens = JwtService.generate_tokens(user, {})
-    { 'HTTP_AUTHORIZATION' => "Bearer #{tokens[:access_token]}" }
-  end
-
   def fetch_delta(actor: user, band_id: band.id, since: 5.minutes.ago.iso8601)
     get '/api/mobile/sync/delta', { band_id: band_id, since: since }, jwt_headers(actor)
     JSON.parse(last_response.body)['data']

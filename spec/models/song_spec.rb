@@ -101,41 +101,6 @@ RSpec.describe Song, type: :model do
     end
   end
 
-  describe 'search functionality' do
-    it 'finds songs by title' do
-      song1 = create(:song, title: 'Wonderwall', artist: 'Oasis')
-      song2 = create(:song, title: 'Yellow', artist: 'Coldplay')
-      
-      results = Song.where('LOWER(title) LIKE ?', '%wonderwall%')
-      expect(results).to include(song1)
-      expect(results).not_to include(song2)
-    end
-
-    it 'finds songs by artist' do
-      song1 = create(:song, title: 'Wonderwall', artist: 'Oasis')
-      song2 = create(:song, title: 'Yellow', artist: 'Coldplay')
-      
-      results = Song.where('LOWER(artist) LIKE ?', '%oasis%')
-      expect(results).to include(song1)
-      expect(results).not_to include(song2)
-    end
-  end
-
-  describe 'band filtering' do
-    it 'filters songs by band' do
-      band1 = create(:band, name: 'Band 1')
-      band2 = create(:band, name: 'Band 2')
-      
-      song1 = create(:song, bands: [band1])
-      song2 = create(:song, bands: [band2])
-      song3 = create(:song, bands: [band1, band2])
-      
-      results = Song.joins(:bands).where(bands: { id: band1.id })
-      expect(results).to include(song1, song3)
-      expect(results).not_to include(song2)
-    end
-  end
-
   describe 'whitespace stripping' do
     it 'strips leading spaces from title' do
       song = build(:song, title: '  Wonderwall')

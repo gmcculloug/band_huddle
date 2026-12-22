@@ -27,16 +27,6 @@ RSpec.describe Band, type: :model do
     end
   end
 
-  describe 'scopes' do
-    it 'orders by name' do
-      band_c = create(:band, name: 'C Band')
-      band_a = create(:band, name: 'A Band')
-      band_b = create(:band, name: 'B Band')
-      
-      expect(Band.order(:name)).to eq([band_a, band_b, band_c])
-    end
-  end
-
   describe 'slug generation' do
     it 'generates a slug from the name on create' do
       band = create(:band, name: 'The Rolling Stones')

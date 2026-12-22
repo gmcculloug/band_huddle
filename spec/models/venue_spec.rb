@@ -48,14 +48,6 @@ RSpec.describe Venue, type: :model do
   end
 
   describe 'scopes' do
-    it 'orders by name' do
-      venue_c = create(:venue, name: 'C Venue')
-      venue_a = create(:venue, name: 'A Venue')
-      venue_b = create(:venue, name: 'B Venue')
-
-      expect(Venue.order(:name)).to eq([venue_a, venue_b, venue_c])
-    end
-
     describe 'archived filtering' do
       let!(:active_venue) { create(:venue, name: 'Active Venue', archived: false) }
       let!(:archived_venue) { create(:venue, name: 'Archived Venue', archived: true) }

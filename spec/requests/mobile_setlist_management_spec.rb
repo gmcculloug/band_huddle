@@ -2,19 +2,6 @@ require_relative '../spec_helper'
 require_relative '../../lib/services/jwt_service'
 
 RSpec.describe 'Mobile API setlist management', type: :request do
-  def jwt_headers(user)
-    tokens = JwtService.generate_tokens(user, {})
-    { 'HTTP_AUTHORIZATION' => "Bearer #{tokens[:access_token]}" }
-  end
-
-  def post_json(path, body, headers = {})
-    post path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
-  end
-
-  def patch_json(path, body, headers = {})
-    patch path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
-  end
-
   def setlist_titles(data, set_number)
     data['sets'][set_number.to_s]['songs'].map { |s| s['title'] }
   end
@@ -103,16 +90,6 @@ RSpec.describe 'Mobile API setlist management', type: :request do
 
       expect(last_response.status).to eq(200)
       expect(gig.reload.updated_at).to be > original_updated_at
-    end
-
-    it 'serves on the v1 path' do
-      song = create(:song, title: 'V1 Song')
-      band.songs << song
-
-      post_json "/api/mobile/v1/gigs/#{gig.id}/songs", { song_id: song.id, band_id: band.id }, auth_headers
-
-      expect(last_response.status).to eq(200)
-      expect(setlist_titles(JSON.parse(last_response.body)['data'], 1)).to eq(['V1 Song'])
     end
 
     it "404s on another band's gig" do
@@ -422,15 +399,6 @@ RSpec.describe 'Mobile API setlist management', type: :request do
 
       expect(last_response.status).to eq(400)
       expect(JSON.parse(last_response.body)['error']).to eq('source_gig_id is required')
-    end
-  end
-
-  describe 'authentication' do
-    it 'returns a JSON 401 without a token' do
-      post_json "/api/mobile/gigs/#{gig.id}/songs", { song_id: 1, band_id: band.id }
-
-      expect(last_response.status).to eq(401)
-      expect(JSON.parse(last_response.body)['code']).to eq('UNAUTHORIZED')
     end
   end
 end

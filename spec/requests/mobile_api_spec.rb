@@ -6,11 +6,6 @@ RSpec.describe 'Mobile API', type: :request do
     JwtService.send(:jwt_secret)
   end
 
-  def jwt_headers(user)
-    tokens = JwtService.generate_tokens(user, {})
-    { 'HTTP_AUTHORIZATION' => "Bearer #{tokens[:access_token]}" }
-  end
-
   def expired_jwt_headers(user)
     payload = {
       user_id: user.id,
@@ -53,14 +48,20 @@ RSpec.describe 'Mobile API', type: :request do
     it 'guards every mobile data route, not just the validate endpoint' do
       user = create(:user)
 
-      %w[
-        /api/mobile/gigs
-        /api/mobile/songs
-        /api/mobile/venues
-        /api/mobile/sync/manifest
-        /api/mobile/sync/delta
-      ].each do |path|
-        get path
+      [
+        [:get, '/api/mobile/gigs'],
+        [:get, '/api/mobile/songs'],
+        [:get, '/api/mobile/venues'],
+        [:get, '/api/mobile/sync/manifest'],
+        [:get, '/api/mobile/sync/delta'],
+        [:post, '/api/mobile/venues'],
+        [:post, '/api/mobile/gigs/1/songs']
+      ].each do |method, path|
+        if method == :post
+          post path, {}
+        else
+          get path
+        end
         expect(last_response.status).to eq(401), "expected 401 for #{path}"
         expect(last_response.headers['Content-Type']).to include('application/json'), "expected JSON for #{path}"
       end
@@ -264,10 +265,6 @@ RSpec.describe 'Mobile API', type: :request do
            JSON.generate({ username: user.username, password: login_password }),
            { 'CONTENT_TYPE' => 'application/json' }
       JSON.parse(last_response.body)['data']
-    end
-
-    def post_json(path, body, headers = {})
-      post path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
     end
 
     it 'stores the issued refresh token server-side on login' do

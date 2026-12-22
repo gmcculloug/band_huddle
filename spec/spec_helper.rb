@@ -2,7 +2,6 @@ ENV['RACK_ENV'] = 'test'
 
 require 'rspec'
 require 'rack/test'
-require 'capybara/rspec'
 require 'factory_bot'
 require 'faker'
 require 'timecop'
@@ -10,6 +9,13 @@ require_relative '../app'
 
 # Load factories
 require_relative 'factories'
+require_relative 'support/shared_examples'
+
+# Use bcrypt's minimum cost in tests: every create(:user) would otherwise
+# spend ~100-300ms hashing at the default cost of 12. Rails' test railtie
+# sets this automatically in test env; plain Sinatra has no railtie, so set
+# it here. Any-cost digests still verify correctly.
+ActiveModel::SecurePassword.min_cost = true
 
 module CsrfTestHelpers
   def csrf_test_token
@@ -45,6 +51,27 @@ module CsrfTestHelpers
   end
 end
 
+# JSON request helpers shared by every mobile API spec. These were previously
+# defined identically in six separate mobile spec files.
+module MobileApiTestHelpers
+  def jwt_headers(user)
+    tokens = JwtService.generate_tokens(user, {})
+    { 'HTTP_AUTHORIZATION' => "Bearer #{tokens[:access_token]}" }
+  end
+
+  def post_json(path, body, headers = {})
+    post path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
+  end
+
+  def put_json(path, body, headers = {})
+    put path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
+  end
+
+  def patch_json(path, body, headers = {})
+    patch path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
+  end
+end
+
 # Time helpers for consistent date testing
 module TimeHelpers
   # Freeze time to a consistent date for reliable testing
@@ -76,7 +103,7 @@ end
 RSpec.configure do |config|
   config.include Rack::Test::Methods
   config.include CsrfTestHelpers
-  config.include Capybara::DSL
+  config.include MobileApiTestHelpers
   config.include FactoryBot::Syntax::Methods
 
   def app
@@ -95,7 +122,10 @@ RSpec.configure do |config|
     post '/test_auth', user_id: user.id, band_id: band&.id
   end
 
-  config.before(:each) do
+  # One-time clean before the suite. Every example runs inside a rolled-back
+  # transaction (see around(:each) below), so rows never accumulate during a
+  # run; this sweep only clears leftovers from interrupted runs.
+  config.before(:suite) do
     # Clear in proper order to respect foreign key constraints
     # Only clear tables that exist
     begin
@@ -171,15 +201,27 @@ RSpec.configure do |config|
     end
   end
 
+  # Transaction-per-example: wrap each example in a transaction on the same
+  # connection the in-process Sinatra app uses, then roll it back afterwards.
+  # This replaces per-example delete_all teardown (~16 statements before
+  # every example) with the same isolation guarantees at a fraction of the
+  # cost. Nested app-code transactions run as savepoints inside it, matching
+  # how Rails transactional tests behave. The app has no after_commit
+  # callbacks, specs are single-threaded, and sessions are cookie-based, so
+  # rollback is safe here.
+  config.around(:each) do |example|
+    connection = ActiveRecord::Base.connection
+    connection.begin_transaction(joinable: false, _lazy: false)
+    example.run
+  ensure
+    connection.rollback_transaction if connection.transaction_open?
+  end
+
   config.after(:each) do
     # Reset time after each test to prevent test contamination
     Timecop.return
   end
 end
-
-Capybara.app = Sinatra::Application
-Capybara.default_driver = :rack_test
-Capybara.javascript_driver = :selenium_chrome_headless
 
 class String
   def camelize

@@ -11,17 +11,8 @@ RSpec.describe 'Blackout Dates API', type: :request do
     # UserBand relationship is automatically created by the band factory
   end
   
-  def login_as(user, band = nil)
-    post '/test_auth', user_id: user.id, band_id: band&.id
-  end
-
   describe 'POST /blackout_dates' do
-    it 'requires authentication' do
-      post '/blackout_dates', date: tomorrow.to_s, reason: 'Holiday'
-
-      expect(last_response).to be_redirect
-      expect(last_response.location).to end_with('/login')
-    end
+    it_behaves_like 'a login-required route', :post, '/blackout_dates', date: '2024-06-16', reason: 'Holiday'
 
     it 'creates a blackout date with valid data' do
       login_as(user, band)
@@ -115,12 +106,7 @@ RSpec.describe 'Blackout Dates API', type: :request do
   end
 
   describe 'POST /blackout_dates/bulk' do
-    it 'requires authentication' do
-      post '/blackout_dates/bulk', dates: "#{tomorrow},#{next_week}", reason: 'Holiday'
-
-      expect(last_response).to be_redirect
-      expect(last_response.location).to end_with('/login')
-    end
+    it_behaves_like 'a login-required route', :post, '/blackout_dates/bulk', dates: '2024-06-16,2024-06-22', reason: 'Holiday'
 
     it 'creates multiple blackout dates' do
       login_as(user, band)
@@ -196,12 +182,7 @@ RSpec.describe 'Blackout Dates API', type: :request do
   end
 
   describe 'DELETE /blackout_dates/bulk' do
-    it 'requires authentication' do
-      delete '/blackout_dates/bulk', dates: "#{tomorrow},#{next_week}"
-
-      expect(last_response).to be_redirect
-      expect(last_response.location).to end_with('/login')
-    end
+    it_behaves_like 'a login-required route', :delete, '/blackout_dates/bulk', dates: '2024-06-16,2024-06-22'
 
     it 'deletes multiple blackout dates' do
       login_as(user, band)
@@ -255,12 +236,8 @@ RSpec.describe 'Blackout Dates API', type: :request do
   end
 
   describe 'DELETE /blackout_dates/:date' do
-    it 'requires authentication' do
-      delete "/blackout_dates/#{tomorrow}"
-
-      expect(last_response).to be_redirect
-      expect(last_response.location).to end_with('/login')
-    end
+    # 'tomorrow' under freeze_time_for_testing is always 2024-06-16
+    it_behaves_like 'a login-required route', :delete, '/blackout_dates/2024-06-16'
 
     it 'deletes a blackout date' do
       login_as(user, band)

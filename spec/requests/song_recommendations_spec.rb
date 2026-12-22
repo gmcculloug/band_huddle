@@ -6,12 +6,7 @@ RSpec.describe 'Song Recommendations Review Routes', type: :request do
   let(:other_band) { create(:band) }
 
   describe 'GET /song_recommendations' do
-    it 'requires login' do
-      get '/song_recommendations'
-
-      expect(last_response.status).to eq(302)
-      expect(last_response.location).to include('/login')
-    end
+    it_behaves_like 'a login-required route', :get, '/song_recommendations'
 
     it 'lists pending recommendations for the current band only' do
       login_as(owner, band)
@@ -37,14 +32,9 @@ RSpec.describe 'Song Recommendations Review Routes', type: :request do
   end
 
   describe 'POST /song_recommendations/:id/approve' do
-    it 'requires login' do
-      rec = create(:song_recommendation, band: band)
-
-      post "/song_recommendations/#{rec.id}/approve"
-
-      expect(last_response.status).to eq(302)
-      expect(last_response.location).to include('/login')
-    end
+    # require_login runs before the record lookup, so a placeholder id
+    # exercises this route's guard
+    it_behaves_like 'a login-required route', :post, '/song_recommendations/999/approve'
 
     it 'creates a Song linked to the current band and marks the recommendation approved' do
       login_as(owner, band)

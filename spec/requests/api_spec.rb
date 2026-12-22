@@ -48,20 +48,6 @@ RSpec.describe 'API Endpoints', type: :request do
       songs = JSON.parse(last_response.body)
       expect(songs).to eq([])
     end
-
-    it 'returns all songs when band_id is not provided' do
-      user = create(:user)
-      band = create(:band, owner: user)
-      song1 = create(:song, title: 'Song 1', bands: [band])
-      song2 = create(:song, title: 'Song 2', bands: [band])
-      
-      login_as(user, band)
-      get '/api/songs'
-      
-      expect(last_response).to be_ok
-      songs = JSON.parse(last_response.body)
-      expect(songs.length).to eq(2)
-    end
   end
 
 

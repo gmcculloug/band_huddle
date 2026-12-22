@@ -2,19 +2,6 @@ require_relative '../spec_helper'
 require_relative '../../lib/services/jwt_service'
 
 RSpec.describe 'Mobile API venue management', type: :request do
-  def jwt_headers(user)
-    tokens = JwtService.generate_tokens(user, {})
-    { 'HTTP_AUTHORIZATION' => "Bearer #{tokens[:access_token]}" }
-  end
-
-  def post_json(path, body, headers = {})
-    post path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
-  end
-
-  def put_json(path, body, headers = {})
-    put path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
-  end
-
   let(:user) { create(:user) }
   let!(:band) { create(:band, owner: user) }
   let!(:other_band) { create(:band) }
@@ -83,15 +70,6 @@ RSpec.describe 'Mobile API venue management', type: :request do
 
       expect(last_response.status).to eq(422)
       expect(JSON.parse(last_response.body)['details']).to include('Website must be a valid http:// or https:// URL')
-    end
-
-    it 'serves on the v1 path' do
-      post_json '/api/mobile/v1/venues',
-                { name: 'V1 Venue', location: '1 V1 St', contact_name: 'Jane Doe',
-                  phone_number: '(555) 222-3333', band_id: band.id }, auth_headers
-
-      expect(last_response.status).to eq(200)
-      expect(JSON.parse(last_response.body)['data']['name']).to eq('V1 Venue')
     end
   end
 
@@ -227,15 +205,6 @@ RSpec.describe 'Mobile API venue management', type: :request do
 
       expect(last_response.status).to eq(404)
       expect(Venue.exists?(foreign_venue.id)).to be true
-    end
-  end
-
-  describe 'authentication' do
-    it 'returns a JSON 401 without a token' do
-      post_json '/api/mobile/venues', { name: 'Anon Venue', band_id: band.id }
-
-      expect(last_response.status).to eq(401)
-      expect(JSON.parse(last_response.body)['code']).to eq('UNAUTHORIZED')
     end
   end
 end

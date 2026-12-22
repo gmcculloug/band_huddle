@@ -37,11 +37,7 @@ RSpec.describe 'Practice Routes', type: :request do
     end
 
     context 'when not logged in' do
-      it 'redirects to login' do
-        get '/practices'
-        expect(last_response).to be_redirect
-        expect(last_response.location).to include('/login')
-      end
+      it_behaves_like 'a login-required route', :get, '/practices'
     end
   end
 
@@ -63,11 +59,7 @@ RSpec.describe 'Practice Routes', type: :request do
     end
 
     context 'when not logged in' do
-      it 'redirects to login' do
-        get '/practices/new'
-        expect(last_response).to be_redirect
-        expect(last_response.location).to include('/login')
-      end
+      it_behaves_like 'a login-required route', :get, '/practices/new'
     end
   end
 
@@ -122,11 +114,11 @@ RSpec.describe 'Practice Routes', type: :request do
     end
 
     context 'when not logged in' do
-      it 'redirects to login' do
-        post '/practices',valid_params
-        expect(last_response).to be_redirect
-        expect(last_response.location).to include('/login')
-      end
+      it_behaves_like 'a login-required route', :post, '/practices',
+                      title: 'Weekly Practice',
+                      start_date: Date.current.to_s,
+                      end_date: (Date.current + 6.days).to_s,
+                      description: 'Practice session for upcoming gig'
     end
   end
 
@@ -170,11 +162,9 @@ RSpec.describe 'Practice Routes', type: :request do
     end
 
     context 'when not logged in' do
-      it 'redirects to login' do
-        get "/practices/#{practice.id}"
-        expect(last_response).to be_redirect
-        expect(last_response.location).to include('/login')
-      end
+      # require_login runs before the record lookup, so a placeholder id
+      # exercises this route's guard
+      it_behaves_like 'a login-required route', :get, '/practices/999'
     end
   end
 
@@ -242,11 +232,10 @@ RSpec.describe 'Practice Routes', type: :request do
     end
 
     context 'when not logged in' do
-      it 'redirects to login' do
-        post "/practices/#{practice.id}/availability", params: availability_params
-        expect(last_response).to be_redirect
-        expect(last_response.location).to include('/login')
-      end
+      # require_login runs before the record lookup, so a placeholder id
+      # exercises this route's guard; the guard never reads the availability
+      # params, so none are sent
+      it_behaves_like 'a login-required route', :post, '/practices/999/availability'
     end
   end
 
@@ -271,7 +260,7 @@ RSpec.describe 'Practice Routes', type: :request do
 
       before do
         # Owner is already a user of the band via the band factory
-        post '/test_auth', params: { user_id: owner.id, band_id: owned_band.id }
+        login_as(owner, owned_band)
       end
 
       it 'allows finalization' do
@@ -332,7 +321,7 @@ RSpec.describe 'Practice Routes', type: :request do
 
       before do
         # Owner is already a user of the band via the band factory
-        post '/test_auth', params: { user_id: owner.id, band_id: owned_band.id }
+        login_as(owner, owned_band)
       end
 
       it 'allows editing' do
@@ -356,11 +345,9 @@ RSpec.describe 'Practice Routes', type: :request do
     end
 
     context 'when not logged in' do
-      it 'redirects to login' do
-        get "/practices/#{practice.id}/edit"
-        expect(last_response).to be_redirect
-        expect(last_response.location).to include('/login')
-      end
+      # require_login runs before the record lookup, so a placeholder id
+      # exercises this route's guard
+      it_behaves_like 'a login-required route', :get, '/practices/999/edit'
     end
   end
 
@@ -444,7 +431,7 @@ RSpec.describe 'Practice Routes', type: :request do
 
       before do
         # Owner is already a user of the band via the band factory
-        post '/test_auth', params: { user_id: owner.id, band_id: owned_band.id }
+        login_as(owner, owned_band)
       end
 
       it 'allows updating' do
@@ -474,11 +461,13 @@ RSpec.describe 'Practice Routes', type: :request do
     end
 
     context 'when not logged in' do
-      it 'redirects to login' do
-        put "/practices/#{practice.id}", update_params
-        expect(last_response).to be_redirect
-        expect(last_response.location).to include('/login')
-      end
+      # require_login runs before the record lookup, so a placeholder id
+      # exercises this route's guard
+      it_behaves_like 'a login-required route', :put, '/practices/999',
+                      title: 'Updated Practice',
+                      start_date: (Date.current + 1.week).to_s,
+                      end_date: (Date.current + 1.week + 6.days).to_s,
+                      description: 'Updated description'
     end
   end
 
@@ -505,7 +494,7 @@ RSpec.describe 'Practice Routes', type: :request do
 
       before do
         # Owner is already a user of the band via the band factory
-        post '/test_auth', params: { user_id: owner.id, band_id: owned_band.id }
+        login_as(owner, owned_band)
       end
 
       it 'allows deletion' do

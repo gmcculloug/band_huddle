@@ -166,13 +166,6 @@ RSpec.describe 'Public Schedule Routes', type: :request do
     end
 
     context 'when public schedule is disabled' do
-      it 'returns 200 with not found page (not a 404 for security)' do
-        get "/band/#{disabled_band.slug}"
-
-        expect(last_response.status).to eq(200)
-        expect(last_response.body).to include('Schedule Not Found')
-      end
-
       it 'does not expose any band information' do
         get "/band/#{disabled_band.slug}"
 
@@ -180,13 +173,10 @@ RSpec.describe 'Public Schedule Routes', type: :request do
       end
     end
 
-    context 'when band does not exist' do
-      it 'returns not found page' do
-        get '/band/no-such-band'
-
-        expect(last_response.status).to eq(200)
-        expect(last_response.body).to include('Schedule Not Found')
-      end
+    it_behaves_like 'a public band HTML route' do
+      let(:public_path) { "/band/#{disabled_band.slug}" }
+      let(:missing_band_path) { '/band/no-such-band' }
+      let(:not_found_marker) { 'Schedule Not Found' }
     end
   end
 
@@ -323,16 +313,6 @@ RSpec.describe 'Public Schedule Routes', type: :request do
     end
 
     context 'when public schedule is disabled' do
-      it 'returns 404 with error message' do
-        get "/api/public/bands/#{disabled_band.slug}/schedule"
-
-        expect(last_response.status).to eq(404)
-        expect(last_response.content_type).to include('application/json')
-
-        json = JSON.parse(last_response.body)
-        expect(json['error']).to be_present
-      end
-
       it 'does not expose any gig data' do
         create(:gig, band: disabled_band, name: 'Secret Gig', performance_date: Date.current + 7.days)
 
@@ -344,14 +324,9 @@ RSpec.describe 'Public Schedule Routes', type: :request do
       end
     end
 
-    context 'when band does not exist' do
-      it 'returns 404 with error message' do
-        get '/api/public/bands/no-such-band/schedule'
-
-        expect(last_response.status).to eq(404)
-        json = JSON.parse(last_response.body)
-        expect(json['error']).to be_present
-      end
+    it_behaves_like 'a public band JSON route' do
+      let(:public_path) { "/api/public/bands/#{disabled_band.slug}/schedule" }
+      let(:missing_band_path) { '/api/public/bands/no-such-band/schedule' }
     end
   end
 
@@ -465,40 +440,30 @@ RSpec.describe 'Public Schedule Routes', type: :request do
       end
     end
 
-    context 'when public schedule is disabled' do
-      let!(:gig) { create(:gig, band: disabled_band, performance_date: Date.current + 7.days) }
+    it 'returns 404 when public schedule is disabled, the gig is missing, or the band is missing' do
+      gig = create(:gig, band: disabled_band, performance_date: Date.current + 7.days)
+      paths = {
+        'public schedule is disabled' => "/band/#{disabled_band.slug}/gigs/#{gig.id}/calendar.ics",
+        'the gig does not exist' => "/band/#{band_with_gigs.slug}/gigs/99999/calendar.ics",
+        'the band does not exist' => '/band/no-such-band/gigs/1/calendar.ics'
+      }
 
-      it 'returns 404' do
-        get "/band/#{disabled_band.slug}/gigs/#{gig.id}/calendar.ics"
+      paths.each do |case_description, path|
+        get path
 
-        expect(last_response.status).to eq(404)
-      end
-    end
-
-    context 'when gig does not exist' do
-      it 'returns 404' do
-        get "/band/#{band_with_gigs.slug}/gigs/99999/calendar.ics"
-
-        expect(last_response.status).to eq(404)
-      end
-    end
-
-    context 'when band does not exist' do
-      it 'returns 404' do
-        get '/band/no-such-band/gigs/1/calendar.ics'
-
-        expect(last_response.status).to eq(404)
+        expect(last_response.status).to eq(404), "expected 404 when #{case_description} (#{path})"
       end
     end
   end
 
   describe 'Security - No Authentication Required' do
-    it 'does not require authentication for public schedule page' do
+    it 'does not require authentication or a Band Huddle session for the public schedule page' do
       clear_cookies
 
       get "/band/#{band.slug}"
 
       expect(last_response).to be_ok
+      expect(last_response.body).not_to include('Login')
     end
 
     it 'does not require authentication for public schedule API' do
@@ -507,13 +472,6 @@ RSpec.describe 'Public Schedule Routes', type: :request do
       get "/api/public/bands/#{band.slug}/schedule"
 
       expect(last_response).to be_ok
-    end
-
-    it 'does not require Band Huddle session' do
-      get "/band/#{band.slug}"
-
-      expect(last_response).to be_ok
-      expect(last_response.body).not_to include('Login')
     end
   end
 end

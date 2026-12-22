@@ -149,13 +149,6 @@ RSpec.describe 'Public Songs Routes', type: :request do
     end
 
     context 'when public songs is disabled' do
-      it 'returns 200 with not found page (not a 404 for security)' do
-        get "/band/#{disabled_band.slug}/songs"
-
-        expect(last_response.status).to eq(200)
-        expect(last_response.body).to include('Songs Not Found')
-      end
-
       it 'does not expose any band information' do
         add_song(disabled_band, title: 'Secret Song', artist: 'Secret Artist')
 
@@ -165,26 +158,17 @@ RSpec.describe 'Public Songs Routes', type: :request do
       end
     end
 
-    context 'when band does not exist' do
-      it 'returns not found page' do
-        get '/band/no-such-band/songs'
-
-        expect(last_response.status).to eq(200)
-        expect(last_response.body).to include('Songs Not Found')
-      end
+    it_behaves_like 'a public band HTML route' do
+      let(:public_path) { "/band/#{disabled_band.slug}/songs" }
+      let(:missing_band_path) { '/band/no-such-band/songs' }
+      let(:not_found_marker) { 'Songs Not Found' }
     end
   end
 
   describe 'Security - No Authentication Required' do
-    it 'does not require authentication for public songs page' do
+    it 'does not require authentication or a Band Huddle session for the public songs page' do
       clear_cookies
 
-      get "/band/#{band.slug}/songs"
-
-      expect(last_response).to be_ok
-    end
-
-    it 'does not require Band Huddle session' do
       get "/band/#{band.slug}/songs"
 
       expect(last_response).to be_ok
