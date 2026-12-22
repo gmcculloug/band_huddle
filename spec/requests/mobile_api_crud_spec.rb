@@ -88,6 +88,180 @@ RSpec.describe 'Mobile API CRUD', type: :request do
     end
   end
 
+  describe 'gig mode' do
+    let(:user) { create(:user) }
+    let!(:band) { create(:band, owner: user) }
+    let!(:other_band) { create(:band) }
+    let!(:gig) do
+      create(:gig, band: band, name: 'Gig Mode Gig',
+                   performance_date: Date.new(2026, 8, 15),
+                   start_time: Time.utc(2026, 8, 15, 23, 30))
+    end
+    let!(:foreign_gig) { create(:gig, band: other_band, name: 'Their gig') }
+    let!(:song) { create(:song, title: 'Practice Song', key: 'E', tempo: 120, duration: '3:30') }
+    let(:auth_headers) { jwt_headers(user) }
+
+    before do
+      band.songs << song
+      create(:gig_song, gig: gig, song: song, set_number: 1, position: 1)
+    end
+
+    it 'returns gig mode data with practice states and display helpers' do
+      get "/api/mobile/gigs/#{gig.id}/gig_mode", { band_id: band.id }, auth_headers
+
+      expect(last_response.status).to eq(200)
+      data = JSON.parse(last_response.body)['data']
+      expect(data['name']).to eq('Gig Mode Gig')
+      expect(data['start_time_utc']).to eq('2026-08-15T23:30:00Z')
+      expect(data['band']).to include('id' => band.id, 'name' => band.name)
+      entry = data['sets']['1']['songs'].first
+      expect(entry['title']).to eq('Practice Song')
+      expect(entry['practice_state']).to be false
+      expect(entry['display_key']).to eq('E')
+      expect(entry['tempo_display']).to eq('120 BPM')
+      expect(entry['duration_seconds']).to eq(210)
+    end
+
+    it 'serves gig mode on the v1 path' do
+      get "/api/mobile/v1/gigs/#{gig.id}/gig_mode", { band_id: band.id }, auth_headers
+
+      expect(last_response.status).to eq(200)
+      expect(JSON.parse(last_response.body)['data']['sets']['1']['songs'].first['title']).to eq('Practice Song')
+    end
+
+    it "404s on another band's gig" do
+      get "/api/mobile/gigs/#{foreign_gig.id}/gig_mode", { band_id: band.id }, auth_headers
+
+      expect(last_response.status).to eq(404)
+      expect(JSON.parse(last_response.body)['error']).to eq('Gig not found')
+    end
+
+    it 'toggles practice state for a song in the current band' do
+      post_json "/api/mobile/gigs/#{gig.id}/songs/#{song.id}/practice_state",
+                { practice_state: true, band_id: band.id }, auth_headers
+
+      expect(last_response.status).to eq(200)
+      body = JSON.parse(last_response.body)
+      expect(body['success']).to be true
+      expect(body['data']).to include('song_id' => song.id, 'practice_state' => true)
+      expect(body['data']['practice_state_updated_at']).to be_present
+
+      # Refetch rather than reload: SongBand has no primary key, reload cannot work
+      song_band = SongBand.find_by(song_id: song.id, band_id: band.id)
+      expect(song_band.practice_state).to be true
+      expect(song_band.practice_state_updated_at).to be_present
+
+      # The gig mode feed reflects the toggled state
+      get "/api/mobile/gigs/#{gig.id}/gig_mode", { band_id: band.id }, auth_headers
+      entry = JSON.parse(last_response.body)['data']['sets']['1']['songs'].first
+      expect(entry['practice_state']).to be true
+      expect(entry['practice_state_updated_at']).to be_present
+    end
+
+    it 'returns 400 when the song is not in the gig' do
+      other_song = create(:song, title: 'Not In Setlist')
+      band.songs << other_song
+
+      post_json "/api/mobile/gigs/#{gig.id}/songs/#{other_song.id}/practice_state",
+                { practice_state: true, band_id: band.id }, auth_headers
+
+      expect(last_response.status).to eq(400)
+      expect(JSON.parse(last_response.body)['error']).to eq('Song is not in this gig')
+    end
+
+    it "404s when toggling practice state on another band's gig" do
+      post_json "/api/mobile/gigs/#{foreign_gig.id}/songs/#{song.id}/practice_state",
+                { practice_state: true, band_id: band.id }, auth_headers
+
+      expect(last_response.status).to eq(404)
+      expect(JSON.parse(last_response.body)['error']).to eq('Gig or song not found')
+    end
+
+    it 'returns live updates for recent practice-state changes' do
+      post_json "/api/mobile/gigs/#{gig.id}/songs/#{song.id}/practice_state",
+                { practice_state: true, band_id: band.id }, auth_headers
+      expect(last_response.status).to eq(200)
+
+      get "/api/mobile/gigs/#{gig.id}/live_updates", { band_id: band.id }, auth_headers
+
+      expect(last_response.status).to eq(200)
+      data = JSON.parse(last_response.body)['data']
+      expect(data['gig_id']).to eq(gig.id)
+      expect(data['updates'].length).to eq(1)
+      expect(data['updates'].first).to include('song_id' => song.id, 'practice_state' => true)
+
+      # A cursor past the update returns nothing
+      updated_at = data['updates'].first['practice_state_updated_at']
+      get "/api/mobile/gigs/#{gig.id}/live_updates",
+          { band_id: band.id, since: Time.parse(updated_at) + 1.second }, auth_headers
+
+      expect(last_response.status).to eq(200)
+      expect(JSON.parse(last_response.body)['data']['updates']).to be_empty
+    end
+
+    it 'returns 400 for an invalid since timestamp on live updates' do
+      get "/api/mobile/gigs/#{gig.id}/live_updates",
+          { band_id: band.id, since: 'not-a-timestamp' }, auth_headers
+
+      expect(last_response.status).to eq(400)
+      expect(JSON.parse(last_response.body)['error']).to eq('Invalid timestamp format')
+    end
+
+    it "404s on another band's gig for live updates and navigation" do
+      get "/api/mobile/gigs/#{foreign_gig.id}/live_updates", { band_id: band.id }, auth_headers
+      expect(last_response.status).to eq(404)
+
+      get "/api/mobile/gigs/#{foreign_gig.id}/navigation", { band_id: band.id }, auth_headers
+      expect(last_response.status).to eq(404)
+    end
+
+    it 'returns navigation data with overall positions' do
+      second_song = create(:song, title: 'Second Song')
+      band.songs << second_song
+      create(:gig_song, gig: gig, song: second_song, set_number: 1, position: 2)
+
+      get "/api/mobile/gigs/#{gig.id}/navigation", { band_id: band.id }, auth_headers
+
+      expect(last_response.status).to eq(200)
+      data = JSON.parse(last_response.body)['data']
+      expect(data['gig_id']).to eq(gig.id)
+      expect(data['total_sets']).to eq(1)
+      expect(data['total_songs']).to eq(2)
+      set_one = data['sets']['1']
+      expect(set_one['start_position']).to eq(1)
+      expect(set_one['end_position']).to eq(2)
+      expect(set_one['songs'].map { |s| s['overall_position'] }).to eq([1, 2])
+      expect(set_one['songs'].map { |s| s['title'] }).to eq(['Practice Song', 'Second Song'])
+    end
+
+    it 'returns 403 JSON when band_id is outside membership' do
+      get "/api/mobile/gigs/#{gig.id}/gig_mode", { band_id: other_band.id }, auth_headers
+
+      expect(last_response.status).to eq(403)
+      expect(JSON.parse(last_response.body)['error']).to eq('Access denied to this band')
+    end
+
+    it 'returns JSON 401s without credentials (no HTML redirect)' do
+      [
+        "/api/mobile/gigs/#{gig.id}/gig_mode",
+        "/api/mobile/gigs/#{gig.id}/live_updates",
+        "/api/mobile/gigs/#{gig.id}/navigation"
+      ].each do |path|
+        get path
+
+        expect(last_response.status).to eq(401), "expected 401 for #{path}"
+        expect(last_response.headers['Content-Type']).to include('application/json')
+        expect(JSON.parse(last_response.body)['code']).to eq('UNAUTHORIZED')
+      end
+
+      post "/api/mobile/gigs/#{gig.id}/songs/#{song.id}/practice_state", { practice_state: true }
+
+      expect(last_response.status).to eq(401)
+      expect(last_response.headers['Content-Type']).to include('application/json')
+      expect(JSON.parse(last_response.body)['code']).to eq('UNAUTHORIZED')
+    end
+  end
+
   describe 'songs' do
     let(:user) { create(:user) }
     let!(:band) { create(:band, owner: user) }

@@ -173,11 +173,22 @@ Delta records include an `action` field (currently always `"update"`). Both endp
 
 - Always include `generated_at` (ISO 8601) in sync responses.
 - Parse `since` with `Time.parse` and rescue `ArgumentError` with a 400.
-- Guard both endpoints with `require_login` and check `current_band` presence.
+- Guard both endpoints with `require_api_auth` (they are mobile JWT endpoints) and check `current_band` presence.
 
-## 8. Live Updates (Polling)
+## 8. Gig Mode Endpoints (Live Updates / Polling)
 
-`GET /api/gigs/:id/live_updates?since=<ISO8601>` supports polling for real-time practice-state changes during gig mode. The `since` parameter defaults to 5 minutes ago. Response shape:
+Gig Mode — the live-performance view — is mobile-surface only. It moved from the session surface (issue #21); the old `/api/gigs/:id/...` session routes no longer exist.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/mobile/v1/gigs/:id/gig_mode` | Full gig data: sets, songs with per-band `practice_state`, transitions, `display_key`/`tempo_display`/`duration_seconds` helpers |
+| `POST /api/mobile/v1/gigs/:gig_id/songs/:song_id/practice_state` | Toggle a song's practice state for the current band (`practice_state` boolean in the body) |
+| `GET /api/mobile/v1/gigs/:id/live_updates?since=<ISO8601>` | Poll for practice-state changes since a timestamp (defaults to 5 minutes ago) |
+| `GET /api/mobile/v1/gigs/:id/navigation` | Set/song positions for navigation |
+
+All four require `require_api_auth` and an explicit `band_id` (or the mobile band fallback chain). The `practice_state` values are per-band, stored on the `songs_bands` join record.
+
+`live_updates` response shape:
 
 ```json
 {
@@ -235,7 +246,7 @@ cache keys, and obvious in client code.
 - Session API endpoints are consumed by in-app JavaScript. Changing their shape breaks the web UI immediately.
 - Mobile API endpoints are consumed by native apps that may not update promptly.
 - Never remove or rename existing response fields. Add new fields alongside existing ones.
-- The `display_key` and `tempo_display` fields on `GET /api/gigs/:id/mobile_gig_mode` demonstrate the pattern: add computed convenience fields rather than changing raw field names.
+- The `display_key` and `tempo_display` fields on `GET /api/mobile/v1/gigs/:id/gig_mode` demonstrate the pattern: add computed convenience fields rather than changing raw field names.
 - When deprecating a field, keep it in responses for at least two release cycles.
 
 ## 12. Adding a New API Endpoint Checklist
