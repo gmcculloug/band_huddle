@@ -20,10 +20,13 @@ gem 'irb'
 
 # OAuth and JWT support
 gem 'jwt'              # JSON Web Token handling
-gem 'omniauth'         # OAuth authentication framework
-gem 'omniauth-google-oauth2'  # Google OAuth provider
-gem 'omniauth-github'  # GitHub OAuth provider
-gem 'omniauth-rails_csrf_protection'  # CSRF protection for OmniAuth
+# OAuth is implemented directly via OauthService (lib/services/oauth_service.rb);
+# the OmniAuth middleware stack was never mounted, so those gems are unused.
+# erubi was previously pulled in transitively via omniauth-rails_csrf_protection
+# -> actionpack; Sinatra compiles every .erb view with it, so declare it
+# explicitly (stdlib ERB cannot parse several of this app's templates).
+gem 'erubi'
+
 
 group :development, :test do
   gem 'rspec'
