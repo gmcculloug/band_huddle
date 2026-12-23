@@ -422,7 +422,7 @@ class Routes::Songs < Sinatra::Base
       @existing_catalog_ids = current_band.songs.where.not(song_catalog_id: nil).pluck(:song_catalog_id) || []
     end
 
-    erb :song_catalog
+    erb :song_catalogs
   end
 
   get '/song_catalog/new' do

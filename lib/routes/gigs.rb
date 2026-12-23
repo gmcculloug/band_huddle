@@ -303,38 +303,42 @@ class Routes::Gigs < Sinatra::Base
     gig = find_user_gig(params[:id])
 
     with_gig_band_context(gig) do
-      # Clear existing songs
-      gig.gig_songs.destroy_all
+      # Replace the setlist atomically: an invalid or cross-band song id
+      # raises mid-rebuild and must not leave the gig emptied.
+      ActiveRecord::Base.transaction do
+        # Clear existing songs
+        gig.gig_songs.destroy_all
 
-      # Process each set
-      sets_data = params[:sets] || {}
-      transitions_data = params[:transitions] || {}
+        # Process each set
+        sets_data = params[:sets] || {}
+        transitions_data = params[:transitions] || {}
 
-      sets_data.each do |set_number, songs|
-        songs.each_with_index do |song_id, position|
-          next if song_id.blank?
+        sets_data.each do |set_number, songs|
+          songs.each_with_index do |song_id, position|
+            next if song_id.blank?
 
-          song = filter_by_current_band(Song).find(song_id)
+            song = filter_by_current_band(Song).find(song_id)
 
-          # Get transition data for this song if it exists
-          transition_attrs = {}
-          if transitions_data[set_number] && transitions_data[set_number][song_id]
-            transition_data = transitions_data[set_number][song_id]
-            transition_attrs = {
-              has_transition: transition_data[:has_transition] == 'true',
-              transition_type: transition_data[:transition_type].presence,
-              transition_notes: transition_data[:transition_notes].presence,
-              transition_timing: transition_data[:transition_timing].presence&.to_i
-            }
+            # Get transition data for this song if it exists
+            transition_attrs = {}
+            if transitions_data[set_number] && transitions_data[set_number][song_id]
+              transition_data = transitions_data[set_number][song_id]
+              transition_attrs = {
+                has_transition: transition_data[:has_transition] == 'true',
+                transition_type: transition_data[:transition_type].presence,
+                transition_notes: transition_data[:transition_notes].presence,
+                transition_timing: transition_data[:transition_timing].presence&.to_i
+              }
+            end
+
+            GigSong.create!(
+              gig: gig,
+              song: song,
+              set_number: set_number.to_i,
+              position: position + 1,
+              **transition_attrs
+            )
           end
-
-          GigSong.create!(
-            gig: gig,
-            song: song,
-            set_number: set_number.to_i,
-            position: position + 1,
-            **transition_attrs
-          )
         end
       end
     end

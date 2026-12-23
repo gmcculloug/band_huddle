@@ -525,4 +525,192 @@ RSpec.describe 'Practice Routes', type: :request do
       end
     end
   end
+
+  describe 'GET /practices/past' do
+    context 'when logged in' do
+      include_context 'logged in user'
+
+      it 'shows practices whose end date has passed' do
+        create(:practice, band: band, created_by_user: user,
+                          start_date: Date.current - 3.weeks, end_date: Date.current - 2.weeks,
+                          title: 'Old Practice Session')
+
+        get '/practices/past'
+
+        expect(last_response).to be_ok
+        expect(last_response.body).to include('Past Practices')
+        expect(last_response.body).to include('Old Practice Session')
+      end
+
+      it 'excludes practices that have not ended' do
+        # Ranges must not overlap (Practice validates no_overlapping_practices)
+        create(:practice, band: band, created_by_user: user,
+                          start_date: Date.current - 6.days, end_date: Date.current,
+                          title: 'Ending Today Session')
+        create(:practice, band: band, created_by_user: user,
+                          start_date: Date.current + 1.day, end_date: Date.current + 7.days,
+                          title: 'Upcoming Session')
+
+        get '/practices/past'
+
+        expect(last_response).to be_ok
+        expect(last_response.body).to include('No Past Practices')
+        expect(last_response.body).not_to include('Ending Today Session')
+        expect(last_response.body).not_to include('Upcoming Session')
+      end
+    end
+
+    context 'when not logged in' do
+      it_behaves_like 'a login-required route', :get, '/practices/past'
+    end
+  end
+
+  describe 'POST /practices/:id/responses' do
+    # This route reads top-level params (unlike /availability, which also
+    # accepts a nested params[:params] payload), so params are passed flat.
+    let(:date_key) { practice.start_date.strftime('%Y-%m-%d') }
+
+    context 'when logged in' do
+      include_context 'logged in user'
+
+      it 'saves availability for every band member included in the params' do
+        other_user = create(:user)
+        band.users << other_user
+
+        params = {
+          "user_#{user.id}_date_#{date_key}" => 'available',
+          "user_#{user.id}_notes_#{date_key}" => 'Free all day',
+          "user_#{other_user.id}_date_#{date_key}" => 'not_available',
+          "user_#{other_user.id}_notes_#{date_key}" => 'Out of town'
+        }
+
+        expect {
+          post "/practices/#{practice.id}/responses", params
+        }.to change(PracticeAvailability, :count).by(2)
+
+        availability = practice.practice_availabilities.find_by(user: user, specific_date: practice.start_date)
+        expect(availability.availability).to eq('available')
+        expect(availability.notes).to eq('Free all day')
+
+        other_availability = practice.practice_availabilities.find_by(user: other_user, specific_date: practice.start_date)
+        expect(other_availability.availability).to eq('not_available')
+        expect(other_availability.notes).to eq('Out of town')
+
+        expect(last_response).to be_redirect
+        expect(last_response.location).to include("/practices/#{practice.id}")
+      end
+
+      it 'clears existing availability for all members before saving' do
+        other_user = create(:user)
+        band.users << other_user
+        create(:practice_availability, practice: practice, user: user, specific_date: practice.start_date)
+        create(:practice_availability, practice: practice, user: other_user, specific_date: practice.start_date, availability: 'not_available')
+
+        params = {
+          "user_#{user.id}_date_#{date_key}" => 'available',
+          "user_#{user.id}_notes_#{date_key}" => 'Free all day'
+        }
+
+        expect {
+          post "/practices/#{practice.id}/responses", params
+        }.to change(PracticeAvailability, :count).by(-1)
+
+        expect(practice.practice_availabilities.where(user: user).count).to eq(1)
+        expect(practice.practice_availabilities.where(user: other_user)).to be_empty
+      end
+
+      it 'returns JSON for auto-save requests' do
+        post "/practices/#{practice.id}/responses",
+             { "user_#{user.id}_date_#{date_key}" => 'available', auto_save: 'true' }
+
+        expect(last_response).to be_ok
+        expect(last_response.content_type).to include('application/json')
+
+        data = JSON.parse(last_response.body)
+        expect(data['success']).to be true
+        expect(data['message']).to eq('Availability saved successfully')
+        expect(practice.practice_availabilities.where(user: user).count).to eq(1)
+      end
+    end
+
+    context 'when the practice is not in the current band' do
+      include_context 'logged in user'
+
+      it 'redirects to /practices without creating availability' do
+        other_band = create(:band)
+        other_practice = create(:practice, band: other_band, created_by_user: user)
+
+        expect {
+          post "/practices/#{other_practice.id}/responses", {}
+        }.not_to change(PracticeAvailability, :count)
+
+        expect(last_response).to be_redirect
+        expect(last_response.location).to include('/practices')
+      end
+    end
+
+    context 'when not logged in' do
+      # require_login runs before the record lookup, so a placeholder id
+      # exercises this route's guard; the guard never reads the responses
+      # params, so none are sent
+      it_behaves_like 'a login-required route', :post, '/practices/999/responses'
+    end
+  end
+
+  describe 'POST /practices/:id/reopen' do
+    context 'when logged in as practice creator' do
+      include_context 'logged in user'
+
+      it 'reopens a finalized practice' do
+        practice.update!(status: 'finalized')
+
+        post "/practices/#{practice.id}/reopen"
+
+        practice.reload
+        expect(practice.status).to eq('active')
+        expect(last_response).to be_redirect
+        expect(last_response.location).to include("/practices/#{practice.id}")
+      end
+    end
+
+    context 'when logged in as band owner' do
+      let(:owner) { create(:user) }
+      let(:owned_band) { create(:band, owner: owner) }
+      let(:owned_practice) { create(:practice, band: owned_band, status: 'finalized') }
+
+      before do
+        # Owner is already a user of the band via the band factory
+        login_as(owner, owned_band)
+      end
+
+      it 'allows reopening' do
+        post "/practices/#{owned_practice.id}/reopen"
+
+        owned_practice.reload
+        expect(owned_practice.status).to eq('active')
+      end
+    end
+
+    context 'when logged in as regular band member' do
+      include_context 'logged in user'
+
+      let(:other_user) { create(:user) }
+      let(:other_practice) { create(:practice, band: band, created_by_user: other_user, status: 'finalized') }
+
+      it 'does not allow reopening' do
+        post "/practices/#{other_practice.id}/reopen"
+
+        other_practice.reload
+        expect(other_practice.status).to eq('finalized')
+        expect(last_response).to be_redirect
+        expect(last_response.location).to include("/practices/#{other_practice.id}")
+      end
+    end
+
+    context 'when not logged in' do
+      # require_login runs before the record lookup, so a placeholder id
+      # exercises this route's guard
+      it_behaves_like 'a login-required route', :post, '/practices/999/reopen'
+    end
+  end
 end

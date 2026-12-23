@@ -438,6 +438,7 @@ class Routes::OAuth < Sinatra::Base
 
     # Verify user has this OAuth provider
     unless current_user.has_oauth_provider?(provider)
+      content_type :json
       status 404
       return { error: 'OAuth provider not found' }.to_json
     end
@@ -446,7 +447,7 @@ class Routes::OAuth < Sinatra::Base
       # Unlink OAuth from user
       OauthService.unlink_oauth_from_user(current_user)
 
-      if request.accept.include?('application/json')
+      if request.accept?('application/json')
         content_type :json
         { success: true, message: 'OAuth provider disconnected successfully' }.to_json
       else
@@ -456,7 +457,7 @@ class Routes::OAuth < Sinatra::Base
     rescue => e
       error_message = e.message
 
-      if request.accept.include?('application/json')
+      if request.accept?('application/json')
         content_type :json
         status 400
         { error: error_message }.to_json

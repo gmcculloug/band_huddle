@@ -329,7 +329,7 @@ class Routes::Authentication < Sinatra::Base
 
         # Validate the slug isn't empty after parameterization
         if unique_slug.blank?
-          @error = "Invalid slug: must contain at least one letter or number"
+          @errors = ["Invalid slug: must contain at least one letter or number"]
           return erb :profile
         end
 
@@ -340,10 +340,10 @@ class Routes::Authentication < Sinatra::Base
 
       redirect '/profile?success=Public+profile+settings+updated+successfully'
     rescue ActiveRecord::RecordInvalid => e
-      @error = "Failed to update settings: #{e.record.errors.full_messages.join(', ')}"
+      @errors = ["Failed to update settings: #{e.record.errors.full_messages.join(', ')}"]
       erb :profile
     rescue => e
-      @error = "Failed to update settings: #{e.message}"
+      @errors = ["Failed to update settings: #{e.message}"]
       erb :profile
     end
   end

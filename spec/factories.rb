@@ -45,6 +45,15 @@ FactoryBot.define do
     notes { Faker::Lorem.paragraph }
   end
 
+  factory :song_catalog do
+    sequence(:title) { |n| "Catalog Song #{n}" }
+    artist { Faker::Music.band }
+    key { ['C', 'G', 'D', 'A', 'E', 'B', 'F#', 'C#', 'F', 'Bb', 'Eb', 'Ab'].sample }
+    tempo { rand(60..180) }
+    duration { "#{rand(2..5)}:#{rand(10..59)}" }
+    notes { Faker::Lorem.paragraph }
+  end
+
   factory :venue do
     sequence(:name) { |n| "Venue #{n}" }
     location { Faker::Address.full_address }

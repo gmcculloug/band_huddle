@@ -211,4 +211,15 @@ RSpec.describe 'Root Routes', type: :request do
     # since settings.test? is used internally by the framework. The route correctly
     # checks settings.test? in production to return 404 for security.
   end
+
+  describe 'GET /legal' do
+    it 'renders the privacy policy and terms page without requiring login' do
+      get '/legal'
+
+      expect(last_response).to be_ok
+      expect(last_response.body).to include('Privacy Policy & Terms of Service')
+      expect(last_response.body).to include('Last updated: December 2024')
+      expect(last_response.body).to include('Quick Navigation')
+    end
+  end
 end

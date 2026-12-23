@@ -862,4 +862,206 @@ RSpec.describe 'Gigs API', type: :request do
       it_behaves_like 'a login-required route', :get, '/gigs/999'
     end
   end
+
+  describe 'GET /gigs/past' do
+    it 'shows gigs with past performance dates' do
+      login_as(user, band)
+      create(:gig, name: 'Long Ago Gig', band: band, performance_date: Date.current - 2.weeks)
+
+      get '/gigs/past'
+
+      expect(last_response).to be_ok
+      expect(last_response.body).to include('Past Gigs')
+      expect(last_response.body).to include('Long Ago Gig')
+    end
+
+    it 'excludes current and future gigs' do
+      login_as(user, band)
+      create(:gig, name: 'Today Gig', band: band, performance_date: Date.current)
+      create(:gig, name: 'Future Gig', band: band, performance_date: Date.current + 2.weeks)
+
+      get '/gigs/past'
+
+      expect(last_response).to be_ok
+      expect(last_response.body).to include('No Past Gigs')
+      expect(last_response.body).not_to include('Today Gig')
+      expect(last_response.body).not_to include('Future Gig')
+    end
+
+    it 'orders past gigs most recent first' do
+      login_as(user, band)
+      create(:gig, name: 'Older Past Gig', band: band, performance_date: Date.current - 4.weeks)
+      create(:gig, name: 'Newer Past Gig', band: band, performance_date: Date.current - 1.week)
+
+      get '/gigs/past'
+
+      body = last_response.body
+      expect(body.index('Newer Past Gig')).to be < body.index('Older Past Gig')
+    end
+
+    # require_login runs before the gig query, so this exercises the guard
+    it_behaves_like 'a login-required route', :get, '/gigs/past'
+  end
+
+  describe 'POST /gigs/:id/update_songs' do
+    it 'replaces the setlist with the submitted sets and positions' do
+      login_as(user, band)
+      gig = create(:gig, band: band)
+      song1 = create(:song, bands: [band])
+      song2 = create(:song, bands: [band])
+      song3 = create(:song, bands: [band])
+      # Pre-existing arrangement that the request replaces
+      create(:gig_song, gig: gig, song: song2, position: 1, set_number: 1)
+
+      post "/gigs/#{gig.id}/update_songs", {
+        sets: {
+          '1' => [song1.id.to_s, song2.id.to_s],
+          '2' => [song3.id.to_s]
+        }
+      }
+
+      expect(last_response).to be_ok
+      expect(last_response.content_type).to include('application/json')
+      expect(JSON.parse(last_response.body)['success']).to be true
+
+      gig.reload
+      expect(gig.gig_songs.count).to eq(3)
+      expected_arrangement = {
+        song1 => [1, 1],
+        song2 => [1, 2],
+        song3 => [2, 1]
+      }
+      expected_arrangement.each do |song, (set_number, position)|
+        gig_song = gig.gig_songs.find_by(song: song)
+        expect(gig_song.set_number).to eq(set_number)
+        expect(gig_song.position).to eq(position)
+      end
+    end
+
+    it 'persists transition data sent alongside the sets' do
+      login_as(user, band)
+      gig = create(:gig, band: band)
+      song1 = create(:song, bands: [band])
+      song2 = create(:song, bands: [band])
+
+      post "/gigs/#{gig.id}/update_songs", {
+        sets: { '1' => [song1.id.to_s, song2.id.to_s] },
+        transitions: {
+          '1' => {
+            song1.id.to_s => {
+              'has_transition' => 'true',
+              'transition_type' => 'cut',
+              'transition_notes' => 'drum fill, straight in',
+              'transition_timing' => '5'
+            }
+          }
+        }
+      }
+
+      expect(last_response).to be_ok
+      expect(JSON.parse(last_response.body)['success']).to be true
+
+      transition_song = gig.gig_songs.find_by(song: song1)
+      expect(transition_song.has_transition).to be true
+      expect(transition_song.transition_type).to eq('cut')
+      expect(transition_song.transition_notes).to eq('drum fill, straight in')
+      expect(transition_song.transition_timing).to eq(5)
+      expect(gig.gig_songs.find_by(song: song2).has_transition).to be false
+    end
+
+    it 'raises RecordNotFound when a submitted song is not in the current band' do
+      login_as(user, band)
+      gig = create(:gig, band: band)
+      song = create(:song, bands: [band])
+      other_band_song = create(:song, bands: [create(:band)])
+      create(:gig_song, gig: gig, song: song, position: 1, set_number: 1)
+
+      expect {
+        post "/gigs/#{gig.id}/update_songs", { sets: { '1' => [other_band_song.id.to_s] } }
+      }.to raise_error(ActiveRecord::RecordNotFound)
+
+      # The rebuild is transactional: a failed update must not leave the
+      # gig's pre-existing setlist destroyed.
+      expect(gig.reload.gig_songs.count).to eq(1)
+      expect(gig.reload.gig_songs.first.song).to eq(song)
+    end
+
+    # require_login runs before the record lookup, so a placeholder id
+    # exercises this route's guard
+    it_behaves_like 'a login-required route', :post, '/gigs/999/update_songs'
+  end
+
+  describe 'POST /gigs/:id/toggle_transition' do
+    it 'toggles a transition on and reflects it in transition_data' do
+      login_as(user, band)
+      gig = create(:gig, band: band)
+      song1 = create(:song, bands: [band])
+      song2 = create(:song, bands: [band])
+      create(:gig_song, gig: gig, song: song1, position: 1, set_number: 1)
+      create(:gig_song, gig: gig, song: song2, position: 2, set_number: 1)
+
+      post_json "/gigs/#{gig.id}/toggle_transition", { song_id: song1.id, set_number: 1 }
+
+      expect(last_response).to be_ok
+      expect(last_response.content_type).to include('application/json')
+
+      data = JSON.parse(last_response.body)
+      expect(data['success']).to be true
+      expect(data['song_id']).to eq(song1.id)
+      expect(data['set_number']).to eq(1)
+      expect(data['transition_data']['has_transition']).to be true
+      expect(gig.gig_songs.find_by(song: song1).has_transition).to be true
+    end
+
+    it 'toggles the transition back off on a second request' do
+      login_as(user, band)
+      gig = create(:gig, band: band)
+      song1 = create(:song, bands: [band])
+      song2 = create(:song, bands: [band])
+      create(:gig_song, gig: gig, song: song1, position: 1, set_number: 1)
+      create(:gig_song, gig: gig, song: song2, position: 2, set_number: 1)
+
+      post_json "/gigs/#{gig.id}/toggle_transition", { song_id: song1.id, set_number: 1 }
+      post_json "/gigs/#{gig.id}/toggle_transition", { song_id: song1.id, set_number: 1 }
+
+      data = JSON.parse(last_response.body)
+      expect(data['success']).to be true
+      expect(data['transition_data']['has_transition']).to be false
+      expect(gig.gig_songs.find_by(song: song1).has_transition).to be false
+    end
+
+    it 'forces the transition off for the last song in a set' do
+      login_as(user, band)
+      gig = create(:gig, band: band)
+      song1 = create(:song, bands: [band])
+      song2 = create(:song, bands: [band])
+      create(:gig_song, gig: gig, song: song1, position: 1, set_number: 1)
+      create(:gig_song, gig: gig, song: song2, position: 2, set_number: 1, has_transition: true)
+
+      post_json "/gigs/#{gig.id}/toggle_transition", { song_id: song2.id, set_number: 1 }
+
+      data = JSON.parse(last_response.body)
+      expect(data['success']).to be true
+      expect(data['transition_data']['has_transition']).to be false
+      expect(gig.gig_songs.find_by(song: song2).has_transition).to be false
+    end
+
+    it 'returns an error when the song is not in the given set' do
+      login_as(user, band)
+      gig = create(:gig, band: band)
+      song = create(:song, bands: [band])
+      create(:gig_song, gig: gig, song: song, position: 1, set_number: 1)
+
+      post_json "/gigs/#{gig.id}/toggle_transition", { song_id: song.id, set_number: 2 }
+
+      expect(last_response).to be_ok
+      data = JSON.parse(last_response.body)
+      expect(data['error']).to eq('Song not found in this gig and set')
+      expect(gig.gig_songs.find_by(song: song).has_transition).to be false
+    end
+
+    # require_login runs before the record lookup, so a placeholder id
+    # exercises this route's guard
+    it_behaves_like 'a login-required route', :post, '/gigs/999/toggle_transition'
+  end
 end
