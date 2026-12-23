@@ -334,6 +334,7 @@ All endpoints follow the rules in this document: `require_api_auth`, client-supp
 | Songs | `GET /songs`, `GET /songs/:id`, `POST /songs`, `PUT /songs/:id` |
 | Venues | `GET /venues`, `GET /venues/:id`, `POST /venues`, `PUT /venues/:id`, `POST /venues/:id/archive`, `POST /venues/:id/unarchive`, `DELETE /venues/:id` |
 | Practices (#29) | `GET /practices?scope=upcoming\|past`, `POST /practices`, `GET /practices/:id`, `PUT /practices/:id`, `DELETE /practices/:id`, `POST /practices/:id/availability`, `POST /practices/:id/finalize`, `POST /practices/:id/reopen` |
+| Calendar (#30) | `GET /calendar?start=&end=`, `GET /blackout_dates?start=&end=`, `POST /blackout_dates`, `POST /blackout_dates/bulk`, `DELETE /blackout_dates/bulk`, `DELETE /blackout_dates/:date` |
 | Sync (#17) | `GET /sync/manifest`, `GET /sync/delta` (tombstone `deletions`, `full_sync_required`) |
 
 #### Setlist write semantics (#27)
@@ -366,11 +367,16 @@ Mirrors the web routes (`lib/routes/practices.rb`). Dates are `YYYY-MM-DD`; `sta
 - `POST /practices/:id/finalize` / `POST /practices/:id/reopen` — idempotent status flips; `finalize` responses carry `best_practice_date` computed from collected RSVPs.
 - RSVP writes bump the practice's `updated_at` (`PracticeAvailability` touches its practice), so `/sync/delta` reports availability changes as practice updates.
 
+#### Calendar and blackout-date semantics (#30)
+
+Mirrors the web calendar (`lib/routes/calendar.rb`). `GET /calendar?start=&end=` merges five sections for a `YYYY-MM-DD` window (default: the current month; capped at 62 days; `end` must be ≥ `start`; both bounds required if either is given): `current_band_gigs` (band-scoped gig entries with `performance_date`, UTC times, and venue), `other_band_gigs` and `band_huddle_conflicts` (compact `id`/`name`/`performance_date`/`band` entries — a conflict band whose gigs already appear under `other_band_gigs` is excluded, web parity), `blackout_dates` (every current-band member's blackouts in the window, tagged with the owning user), and `best_practice_dates` (active/finalized practices across the user's bands whose `best_practice_date` falls in the window). `meta` carries `band_id` and `generated_at`.
+
+Blackout dates are **user-scoped**, not band-scoped: the CRUD endpoints never filter by `band_id`, and they do not ride `/sync/*` (band-scoped surface). `DELETE /blackout_dates/:date` is a 404 for a date another user owns. `GET /blackout_dates?start=&end=` lists the caller's own dates unpaginated (user-scoped and naturally bounded — the model forbids past dates; `meta` carries `total_count`/`last_modified`); `start`/`end` are optional filters. `POST /blackout_dates` is a single `{ date, reason? }` create — duplicates and past dates are 422 `details` (validation semantics, like the practice endpoints). `POST /blackout_dates/bulk` creates an inclusive `{ start_date, end_date, reason? }` range: existing and past dates are skipped and counted (`created_count`/`skipped_existing`/`skipped_past`) so the call is idempotent; capped at 366 days per call. `DELETE /blackout_dates/bulk` deletes the caller's dates in an inclusive range and reports `deleted_count`.
+
 ### Planned
 
 | Area | Ticket | Endpoints |
 |---|---|---|
-| Calendar | #30 | `GET /calendar?start=&end=`, `GET /blackout_dates?start=&end=`, `POST /blackout_dates`, `POST /blackout_dates/bulk`, `DELETE /blackout_dates/bulk`, `DELETE /blackout_dates/:date` (blackout dates are **user-scoped**) |
 | Bands (core) | #31 | `GET /bands`, `POST /bands`, `GET /bands/:id`, `PUT /bands/:id`, `DELETE /bands/:id`, `POST /bands/:id/members`, `DELETE /bands/:id/members/:user_id`, `PATCH /bands/:id/members/:user_id`, `POST /bands/:id/transfer_ownership`, `POST /bands/:id/copy_songs` |
 | Band settings | #32 | `PUT /bands/:id/settings/google_calendar`, `POST /bands/:id/google_calendar/test`, `POST /bands/:id/google_calendar/sync`, `PUT /bands/:id/settings/public_schedule`, `PUT /bands/:id/settings/public_songs`, `PUT /bands/:id/settings/social_media` |
 | Profile / account | #33 | `GET /profile`, `PUT /profile`, `POST /profile/change_password` (revokes refresh tokens), `PUT /profile/settings/public`, `GET /profile/slug_availability`, `DELETE /account` (revokes refresh tokens; mirrors web ownership handoff) |

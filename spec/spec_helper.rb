@@ -70,6 +70,10 @@ module MobileApiTestHelpers
   def patch_json(path, body, headers = {})
     patch path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
   end
+
+  def delete_json(path, body, headers = {})
+    delete path, JSON.generate(body), { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
+  end
 end
 
 # Time helpers for consistent date testing

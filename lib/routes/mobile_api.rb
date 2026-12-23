@@ -2160,6 +2160,373 @@ class Routes::MobileAPI < Sinatra::Base
     end
   end
 
+  # ============================================================================
+  # MOBILE CALENDAR AND BLACKOUT DATES API (issue #30)
+  # ============================================================================
+  # Web parity: lib/routes/calendar.rb. Blackout dates are USER-scoped, not
+  # band-scoped: the CRUD endpoints below never filter by band_id, and the
+  # calendar feed exposes the current band members' blackout dates read-only
+  # so iOS can render the same merged view the web calendar does.
+
+  # Merged calendar feed for a date window. start/end are YYYY-MM-DD and
+  # default to the current month; the window is capped at 62 days. Sections:
+  #   current_band_gigs     — gigs of the client-held band (band-scoped read)
+  #   other_band_gigs       — the user's own gigs with their other bands
+  #   band_huddle_conflicts — gigs of bands the user is NOT in, but other
+  #                           current-band members are (bands already covered
+  #                           by other_band_gigs are excluded, web parity)
+  #   blackout_dates        — every current-band member's blackouts in the
+  #                           window, tagged with the owning user
+  #   best_practice_dates   — active/finalized practices across the user's
+  #                           bands whose best date falls in the window
+  get '/api/mobile/calendar' do
+    require_api_auth
+    content_type :json
+
+    unless current_band
+      status 400
+      return { error: 'No band selected' }.to_json
+    end
+
+    begin
+      if params[:start].present? || params[:end].present?
+        unless params[:start].present? && params[:end].present?
+          status 400
+          return { error: 'start and end are both required' }.to_json
+        end
+
+        begin
+          start_date = Date.parse(params[:start].to_s.strip)
+          end_date = Date.parse(params[:end].to_s.strip)
+        rescue Date::Error
+          status 400
+          return { error: 'Invalid date format' }.to_json
+        end
+      else
+        start_date = Date.current.beginning_of_month
+        end_date = Date.current.end_of_month
+      end
+
+      if end_date < start_date
+        status 400
+        return { error: 'end must be on or after start' }.to_json
+      end
+
+      if (end_date - start_date).to_i > 62
+        status 400
+        return { error: 'Date range too large (max 62 days)' }.to_json
+      end
+
+      user_band_ids = current_user.bands.pluck(:id)
+
+      current_band_gigs = filter_by_current_band(Gig)
+        .where(performance_date: start_date..end_date)
+        .includes(:venue)
+        .order(:performance_date, :start_time)
+
+      other_band_gigs = Gig.joins(:band)
+        .where(bands: { id: user_band_ids })
+        .where(performance_date: start_date..end_date)
+        .where.not(band_id: current_band.id)
+        .includes(:band, :venue)
+        .order(:performance_date, :start_time)
+
+      # Other current-band members' bands (minus the current band)...
+      band_huddle_ids = current_band.users.where.not(id: current_user.id).pluck(:id)
+      band_huddle_band_ids = UserBand.where(user_id: band_huddle_ids)
+                                     .where.not(band_id: current_band.id)
+                                     .pluck(:band_id)
+      # ...minus bands whose gigs the feed already lists under other_band_gigs
+      conflict_band_ids = band_huddle_band_ids - other_band_gigs.map(&:band_id).uniq
+
+      band_huddle_conflicts = if conflict_band_ids.any?
+        Gig.joins(:band)
+          .where(bands: { id: conflict_band_ids })
+          .where(performance_date: start_date..end_date)
+          .includes(:band)
+          .order(:performance_date, :start_time)
+      else
+        []
+      end
+
+      blackout_dates = BlackoutDate.where(user_id: current_band.users.pluck(:id))
+        .where(blackout_date: start_date..end_date)
+        .includes(:user)
+        .order(:blackout_date)
+
+      best_practice_dates = []
+      current_user.bands.includes(:practices).each do |band|
+        band.practices.where(status: %w[active finalized]).each do |practice|
+          best_date = practice.best_practice_date
+          next unless best_date && best_date >= start_date && best_date <= end_date
+
+          best_practice_dates << {
+            date: best_date.strftime('%Y-%m-%d'),
+            band: { id: band.id, name: band.name },
+            practice: { id: practice.id, title: practice.title, status: practice.status }
+          }
+        end
+      end
+
+      {
+        data: {
+          start: start_date.strftime('%Y-%m-%d'),
+          end: end_date.strftime('%Y-%m-%d'),
+          current_band_gigs: current_band_gigs.map { |gig| calendar_gig_entry(gig, include_venue: true) },
+          other_band_gigs: other_band_gigs.map { |gig| calendar_gig_entry(gig, include_band: true) },
+          band_huddle_conflicts: band_huddle_conflicts.map { |gig| calendar_gig_entry(gig, include_band: true) },
+          blackout_dates: blackout_dates.map { |blackout|
+            {
+              id: blackout.id,
+              date: blackout.blackout_date.strftime('%Y-%m-%d'),
+              reason: blackout.reason,
+              user: { id: blackout.user_id, username: blackout.user&.username }
+            }
+          },
+          best_practice_dates: best_practice_dates
+        },
+        meta: {
+          band_id: current_band.id,
+          generated_at: Time.current.utc.iso8601
+        }
+      }.to_json
+
+    rescue Date::Error
+      status 400
+      { error: 'Invalid date format' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to fetch calendar' }.to_json
+    end
+  end
+
+  # The current user's blackout dates (user-scoped — no band_id filtering).
+  # start/end are optional YYYY-MM-DD filters; without them every blackout
+  # the user has is returned (the model forbids past dates, so the set is
+  # naturally bounded). Unpaginated: user-scoped and small by construction.
+  get '/api/mobile/blackout_dates' do
+    require_api_auth
+    content_type :json
+
+    begin
+      scope = current_user.blackout_dates.order(:blackout_date)
+
+      if params[:start].present?
+        scope = scope.where('blackout_date >= ?', Date.parse(params[:start].to_s.strip))
+      end
+
+      if params[:end].present?
+        scope = scope.where('blackout_date <= ?', Date.parse(params[:end].to_s.strip))
+      end
+
+      blackouts = scope.to_a
+
+      {
+        data: blackouts.map { |blackout| blackout_data(blackout) },
+        meta: {
+          total_count: blackouts.size,
+          last_modified: blackouts.map(&:updated_at).max&.iso8601
+        }
+      }.to_json
+
+    rescue Date::Error
+      status 400
+      { error: 'Invalid date format' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to fetch blackout dates' }.to_json
+    end
+  end
+
+  # Create one blackout date for the current user. Body: { date:, reason? }.
+  # Duplicates and past dates are 422s (validation semantics, matching the
+  # practice endpoints), not 400s — the shape is fine, the value is not.
+  post '/api/mobile/blackout_dates' do
+    require_api_auth
+    content_type :json
+
+    begin
+      unless params[:date].present?
+        status 400
+        return { error: 'date is required' }.to_json
+      end
+
+      begin
+        date = Date.parse(params[:date].to_s.strip)
+      rescue Date::Error
+        status 400
+        return { error: 'Invalid date format' }.to_json
+      end
+
+      if current_user.blackout_dates.exists?(blackout_date: date)
+        status 422
+        return { error: 'Validation failed', details: ['Blackout date already exists'] }.to_json
+      end
+
+      blackout = current_user.blackout_dates.build(
+        blackout_date: date,
+        reason: params[:reason].presence
+      )
+
+      if blackout.save
+        { success: true, data: blackout_data(blackout) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: blackout.errors.full_messages }.to_json
+      end
+
+    rescue => e
+      status 500
+      { error: 'Failed to create blackout date' }.to_json
+    end
+  end
+
+  # Bulk-create the user's blackout dates across an inclusive date range.
+  # Body: { start_date:, end_date:, reason? }. Existing and past dates are
+  # skipped and counted, not treated as errors — the call is idempotent
+  # (web parity: the web bulk create also skips what is already there).
+  # Capped at 366 days per call so a fat-fingered year range cannot insert
+  # unbounded rows.
+  post '/api/mobile/blackout_dates/bulk' do
+    require_api_auth
+    content_type :json
+
+    begin
+      unless params[:start_date].present? && params[:end_date].present?
+        status 400
+        return { error: 'start_date and end_date are required' }.to_json
+      end
+
+      begin
+        start_date = Date.parse(params[:start_date].to_s.strip)
+        end_date = Date.parse(params[:end_date].to_s.strip)
+      rescue Date::Error
+        status 400
+        return { error: 'Invalid date format' }.to_json
+      end
+
+      if end_date < start_date
+        status 400
+        return { error: 'end_date must be on or after start_date' }.to_json
+      end
+
+      if (end_date - start_date).to_i > 365
+        status 400
+        return { error: 'Date range too large (max 366 days)' }.to_json
+      end
+
+      existing_dates = current_user.blackout_dates
+        .where(blackout_date: start_date..end_date)
+        .pluck(:blackout_date)
+
+      today = Date.current
+      created = []
+      skipped_existing = 0
+      skipped_past = 0
+
+      (start_date..end_date).each do |date|
+        if existing_dates.include?(date)
+          skipped_existing += 1
+        elsif date < today
+          skipped_past += 1
+        else
+          begin
+            blackout = current_user.blackout_dates.create(
+              blackout_date: date,
+              reason: params[:reason].presence
+            )
+            created << blackout if blackout.persisted?
+          rescue ActiveRecord::RecordNotUnique
+            # Lost a race with a concurrent create — treat as already there.
+            skipped_existing += 1
+          end
+        end
+      end
+
+      {
+        success: true,
+        data: {
+          created_count: created.size,
+          skipped_existing: skipped_existing,
+          skipped_past: skipped_past,
+          blackout_dates: created.map { |blackout| blackout_data(blackout) }
+        }
+      }.to_json
+
+    rescue => e
+      status 500
+      { error: 'Failed to create blackout dates' }.to_json
+    end
+  end
+
+  # Bulk-delete the user's blackout dates across an inclusive date range.
+  # Body: { start_date:, end_date: }. Deletes everything the user has in the
+  # range and reports the count; other users' dates are never touched.
+  delete '/api/mobile/blackout_dates/bulk' do
+    require_api_auth
+    content_type :json
+
+    begin
+      unless params[:start_date].present? && params[:end_date].present?
+        status 400
+        return { error: 'start_date and end_date are required' }.to_json
+      end
+
+      begin
+        start_date = Date.parse(params[:start_date].to_s.strip)
+        end_date = Date.parse(params[:end_date].to_s.strip)
+      rescue Date::Error
+        status 400
+        return { error: 'Invalid date format' }.to_json
+      end
+
+      if end_date < start_date
+        status 400
+        return { error: 'end_date must be on or after start_date' }.to_json
+      end
+
+      deleted_count = current_user.blackout_dates
+        .where(blackout_date: start_date..end_date)
+        .delete_all
+
+      { success: true, data: { deleted_count: deleted_count } }.to_json
+
+    rescue => e
+      status 500
+      { error: 'Failed to remove blackout dates' }.to_json
+    end
+  end
+
+  # Delete one of the current user's blackout dates by its YYYY-MM-DD date.
+  # A date that exists for another user is a 404 — user-scoped lookup.
+  # NOTE: defined after /blackout_dates/bulk so the literal route matches
+  # first; a :date param would otherwise capture "bulk".
+  delete '/api/mobile/blackout_dates/:date' do
+    require_api_auth
+    content_type :json
+
+    begin
+      date = Date.parse(params[:date].to_s.strip)
+
+      blackout = current_user.blackout_dates.find_by(blackout_date: date)
+
+      if blackout
+        blackout.destroy
+        { success: true, data: { date: date.strftime('%Y-%m-%d'), deleted: true } }.to_json
+      else
+        status 404
+        { error: 'Blackout date not found' }.to_json
+      end
+
+    rescue Date::Error
+      status 400
+      { error: 'Invalid date format' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to remove blackout date' }.to_json
+    end
+  end
+
   # JSON 404 catch-all for unknown mobile paths. Without it, unmatched
   # requests fall through the Rack stack to the main app and get its HTML
   # 404 page — useless to a native client. This also gives unsupported API
@@ -2267,5 +2634,33 @@ class Routes::MobileAPI < Sinatra::Base
       created_at: venue.created_at.iso8601,
       updated_at: venue.updated_at.iso8601
     }
+  end
+
+  # Blackout date payload shared by the mobile blackout endpoints (issue #30).
+  def blackout_data(blackout)
+    {
+      id: blackout.id,
+      date: blackout.blackout_date.strftime('%Y-%m-%d'),
+      reason: blackout.reason,
+      created_at: blackout.created_at.iso8601,
+      updated_at: blackout.updated_at.iso8601
+    }
+  end
+
+  # Compact gig entry for the calendar feed (issue #30). Current-band
+  # entries carry times + venue (tappable into gig detail); other-band and
+  # conflict entries carry just the band identity — the client only needs
+  # to know the user (or a bandmate) is busy that day.
+  def calendar_gig_entry(gig, include_band: false, include_venue: false)
+    entry = {
+      id: gig.id,
+      name: gig.name,
+      performance_date: gig.performance_date&.strftime('%Y-%m-%d'),
+      start_time_utc: gig.start_time&.utc&.iso8601,
+      end_time_utc: gig.end_time&.utc&.iso8601
+    }
+    entry[:venue] = gig.venue ? { id: gig.venue.id, name: gig.venue.name } : nil if include_venue
+    entry[:band] = { id: gig.band_id, name: gig.band.name } if include_band
+    entry
   end
 end
