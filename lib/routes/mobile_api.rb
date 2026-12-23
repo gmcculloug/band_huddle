@@ -1587,6 +1587,425 @@ class Routes::MobileAPI < Sinatra::Base
   end
 
   # ============================================================================
+  # MOBILE PRACTICES API (issue #29)
+  # ============================================================================
+
+  # Web parity: lib/routes/practices.rb. Practices belong to one band;
+  # RSVPs are self-reported (organizer bulk-editing of other members'
+  # responses stays web-only, deferred in #19).
+
+  # Shared payload for a practice. List, detail, and write responses use the
+  # same base shape so the client caches one representation (venues/setlists
+  # follow the same rule). Detail adds the date list, per-member availability
+  # rows, and per-date summary counts.
+  def practice_data(practice, detail: false)
+    base = {
+      id: practice.id,
+      title: practice.title,
+      description: practice.description,
+      start_date: practice.start_date.strftime('%Y-%m-%d'),
+      end_date: practice.end_date.strftime('%Y-%m-%d'),
+      start_time_utc: practice.start_time&.utc&.iso8601,
+      end_time_utc: practice.end_time&.utc&.iso8601,
+      duration_minutes: practice.duration,
+      status: practice.status,
+      created_by: practice.created_by_user ? {
+        id: practice.created_by_user.id,
+        username: practice.created_by_user.username
+      } : nil,
+      response_count: practice.response_count,
+      total_members: practice.total_band_members,
+      all_members_responded: practice.all_members_responded?,
+      best_practice_date: practice.best_practice_date&.strftime('%Y-%m-%d'),
+      created_at: practice.created_at.iso8601,
+      updated_at: practice.updated_at.iso8601
+    }
+    return base unless detail
+
+    availabilities = practice.practice_availabilities.includes(:user).order(:specific_date, :user_id)
+
+    per_date = {}
+    practice.practice_dates.each do |date|
+      rows = availabilities.select { |a| a.specific_date == date }
+      per_date[date.strftime('%Y-%m-%d')] = {
+        available: rows.count { |a| a.availability == 'available' },
+        maybe: rows.count { |a| a.availability == 'maybe' },
+        not_available: rows.count { |a| a.availability == 'not_available' },
+        no_response: practice.total_band_members - rows.length
+      }
+    end
+
+    base.merge(
+      practice_dates: practice.practice_dates.map { |d| d.strftime('%Y-%m-%d') },
+      availabilities: availabilities.map { |a|
+        {
+          user_id: a.user_id,
+          username: a.user&.username,
+          date: a.specific_date.strftime('%Y-%m-%d'),
+          availability: a.availability,
+          notes: a.notes,
+          updated_at: a.updated_at.iso8601
+        }
+      },
+      availability_per_date: per_date
+    )
+  end
+
+  # Only the practice creator or a band owner may edit, finalize, reopen, or
+  # delete a practice (web parity).
+  def practice_manager?(practice)
+    practice.created_by_user_id == current_user.id || current_band.owned_by?(current_user)
+  end
+
+  # Parse + validate the write params shared by POST /practices and
+  # PUT /practices/:id. Halts with a 400 on malformed input; the model's own
+  # validations (end >= start, no overlaps, duration > 0) surface as 422s
+  # from the caller.
+  def practice_attrs_or_halt!
+    unless params[:start_date].present? && params[:end_date].present?
+      halt 400, { error: 'start_date and end_date are required' }.to_json
+    end
+
+    begin
+      start_date = Date.parse(params[:start_date])
+      end_date = Date.parse(params[:end_date])
+    rescue Date::Error
+      halt 400, { error: 'Invalid date format' }.to_json
+    end
+
+    start_time = nil
+    if params[:start_time].present?
+      begin
+        start_time = Time.parse(params[:start_time]).utc
+      rescue ArgumentError
+        halt 400, { error: 'Invalid start time format' }.to_json
+      end
+    end
+
+    {
+      start_date: start_date,
+      end_date: end_date,
+      title: params[:title],
+      description: params[:description],
+      start_time: start_time,
+      duration: params[:duration].present? ? params[:duration].to_i : nil
+    }
+  end
+
+  # List practices. scope=upcoming (default) returns end_date >= today,
+  # scope=past returns ended practices; both ascending by start_date.
+  get '/api/mobile/practices' do
+    require_api_auth
+    content_type :json
+
+    unless current_band
+      status 400
+      return { error: 'No band selected' }.to_json
+    end
+
+    begin
+      scope = params[:scope].presence || 'upcoming'
+      unless %w[upcoming past].include?(scope)
+        status 400
+        return { error: 'Invalid scope' }.to_json
+      end
+
+      page = [(params[:page] || 1).to_i, 1].max
+      per_page = [[(params[:per_page] || 20).to_i, 1].max, 50].min
+
+      today = Date.current
+      practices_query = filter_by_current_band(Practice).includes(:created_by_user)
+
+      if scope == 'upcoming'
+        practices_query = practices_query.where('end_date >= ?', today).order(:start_date)
+      else
+        practices_query = practices_query.where('end_date < ?', today).order(:start_date)
+      end
+
+      total_count = practices_query.count
+      # last_modified reflects the whole scope, not just the page
+      last_modified = practices_query.maximum(:updated_at)&.iso8601
+      practices = practices_query.limit(per_page).offset((page - 1) * per_page)
+
+      {
+        data: practices.map { |practice| practice_data(practice) },
+        meta: {
+          total_count: total_count,
+          page: page,
+          per_page: per_page,
+          total_pages: (total_count.to_f / per_page).ceil,
+          last_modified: last_modified
+        }
+      }.to_json
+
+    rescue => e
+      status 500
+      { error: 'Failed to fetch practices' }.to_json
+    end
+  end
+
+  # Practice detail with the date list, every member's RSVPs, and per-date
+  # summary counts. The client derives its own responses by user_id.
+  get '/api/mobile/practices/:id' do
+    require_api_auth
+    content_type :json
+
+    begin
+      practice = filter_by_current_band(Practice).find(params[:id])
+
+      {
+        data: practice_data(practice, detail: true),
+        meta: { last_modified: practice.updated_at.iso8601 }
+      }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Practice not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to fetch practice' }.to_json
+    end
+  end
+
+  # Create a practice. Dates are YYYY-MM-DD; start_time is parsed to UTC the
+  # same way the web form does it.
+  post '/api/mobile/practices' do
+    require_api_auth
+    content_type :json
+
+    unless current_band
+      status 400
+      return { error: 'No band selected' }.to_json
+    end
+
+    begin
+      attrs = practice_attrs_or_halt!
+
+      practice = current_band.practices.build(attrs.merge(created_by_user: current_user))
+
+      if practice.save
+        { success: true, data: practice_data(practice, detail: true) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: practice.errors.full_messages }.to_json
+      end
+
+    rescue => e
+      status 500
+      { error: 'Failed to create practice' }.to_json
+    end
+  end
+
+  # Update a practice (creator or band owner). Full replace, like the web
+  # form: absent optional fields are cleared.
+  put '/api/mobile/practices/:id' do
+    require_api_auth
+    content_type :json
+
+    begin
+      practice = filter_by_current_band(Practice).find(params[:id])
+
+      unless practice_manager?(practice)
+        status 403
+        return { error: 'Only the practice creator or a band owner can edit this practice' }.to_json
+      end
+
+      attrs = practice_attrs_or_halt!
+      dates_changed = practice.start_date != attrs[:start_date] || practice.end_date != attrs[:end_date]
+
+      practice.assign_attributes(attrs)
+
+      if practice.save
+        # Web parity: moving the date range invalidates collected RSVPs.
+        practice.practice_availabilities.destroy_all if dates_changed
+
+        { success: true, data: practice_data(practice, detail: true) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: practice.errors.full_messages }.to_json
+      end
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Practice not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to update practice' }.to_json
+    end
+  end
+
+  # Hard delete a practice (creator or band owner). The model hook records
+  # the sync tombstone.
+  delete '/api/mobile/practices/:id' do
+    require_api_auth
+    content_type :json
+
+    begin
+      practice = filter_by_current_band(Practice).find(params[:id])
+
+      unless practice_manager?(practice)
+        status 403
+        return { error: 'Only the practice creator or a band owner can delete this practice' }.to_json
+      end
+
+      practice.destroy
+
+      { success: true, data: { id: practice.id, deleted: true } }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Practice not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to delete practice' }.to_json
+    end
+  end
+
+  # Self-report availability (web POST /practices/:id/availability parity).
+  # dates is an array of { date:, availability:, notes? } entries and
+  # REPLACES the current user's existing RSVPs for the practice — send an
+  # empty array to clear them. Other members' responses are never touched.
+  post '/api/mobile/practices/:id/availability' do
+    require_api_auth
+    content_type :json
+
+    begin
+      practice = filter_by_current_band(Practice).find(params[:id])
+
+      entries = params[:dates]
+      unless entries.is_a?(Array)
+        status 400
+        return { error: 'dates must be an array' }.to_json
+      end
+
+      # Validate the whole batch before touching stored rows so a bad entry
+      # never wipes the user's existing RSVPs mid-flight.
+      parsed_entries = []
+      errors = []
+
+      entries.each_with_index do |entry, index|
+        unless entry.is_a?(Hash)
+          errors << "dates[#{index}]: must be an object"
+          next
+        end
+
+        date = begin
+          Date.parse(entry['date'].to_s)
+        rescue Date::Error, ArgumentError
+          nil
+        end
+
+        if date.nil?
+          errors << "dates[#{index}]: invalid date"
+        elsif !practice.practice_dates.include?(date)
+          errors << "dates[#{index}]: #{entry['date']} is outside the practice period"
+        elsif %w[available maybe not_available].exclude?(entry['availability'].to_s)
+          errors << "dates[#{index}]: availability must be one of: available, maybe, not_available"
+        elsif parsed_entries.any? { |pe| pe[:specific_date] == date }
+          errors << "dates[#{index}]: duplicate date #{entry['date']}"
+        else
+          parsed_entries << {
+            specific_date: date,
+            availability: entry['availability'].to_s,
+            notes: entry['notes'].presence
+          }
+        end
+      end
+
+      if errors.any?
+        status 422
+        return { error: 'Validation failed', details: errors }.to_json
+      end
+
+      ActiveRecord::Base.transaction do
+        practice.practice_availabilities.where(user: current_user).destroy_all
+        parsed_entries.each do |parsed|
+          practice.practice_availabilities.create!(parsed.merge(user: current_user))
+        end
+      end
+
+      practice.reload
+
+      {
+        success: true,
+        data: {
+          availabilities: practice.practice_availabilities.where(user: current_user).order(:specific_date).map { |a|
+            {
+              date: a.specific_date.strftime('%Y-%m-%d'),
+              availability: a.availability,
+              notes: a.notes,
+              updated_at: a.updated_at.iso8601
+            }
+          },
+          response_count: practice.response_count,
+          total_members: practice.total_band_members,
+          practice_updated_at: practice.updated_at.iso8601
+        }
+      }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Practice not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to save availability' }.to_json
+    end
+  end
+
+  # Finalize a practice (creator or band owner). Idempotent; the response
+  # carries best_practice_date computed from the collected RSVPs.
+  post '/api/mobile/practices/:id/finalize' do
+    require_api_auth
+    content_type :json
+
+    begin
+      practice = filter_by_current_band(Practice).find(params[:id])
+
+      unless practice_manager?(practice)
+        status 403
+        return { error: 'Only the practice creator or a band owner can finalize this practice' }.to_json
+      end
+
+      practice.update!(status: 'finalized')
+
+      { success: true, data: practice_data(practice, detail: true) }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Practice not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to finalize practice' }.to_json
+    end
+  end
+
+  # Reopen a finalized practice (creator or band owner).
+  post '/api/mobile/practices/:id/reopen' do
+    require_api_auth
+    content_type :json
+
+    begin
+      practice = filter_by_current_band(Practice).find(params[:id])
+
+      unless practice_manager?(practice)
+        status 403
+        return { error: 'Only the practice creator or a band owner can reopen this practice' }.to_json
+      end
+
+      practice.update!(status: 'active')
+
+      { success: true, data: practice_data(practice, detail: true) }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Practice not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to reopen practice' }.to_json
+    end
+  end
+
+  # ============================================================================
   # MOBILE SYNC API
   # ============================================================================
 
@@ -1607,12 +2026,14 @@ class Routes::MobileAPI < Sinatra::Base
           gigs: filter_by_current_band(Gig).maximum(:updated_at)&.iso8601,
           songs: filter_by_current_band(Song).maximum(:updated_at)&.iso8601,
           venues: filter_by_current_band(Venue).maximum(:updated_at)&.iso8601,
+          practices: filter_by_current_band(Practice).maximum(:updated_at)&.iso8601,
           band: current_band.updated_at.iso8601
         },
         counts: {
           gigs: filter_by_current_band(Gig).count,
           songs: filter_by_current_band(Song).active.count,
           venues: filter_by_current_band(Venue).active.count,
+          practices: filter_by_current_band(Practice).count,
           pending_deletions: SyncDeletion.pending_count(current_band)
         },
         generated_at: Time.current.iso8601
@@ -1656,6 +2077,11 @@ class Routes::MobileAPI < Sinatra::Base
       # Get updated venues
       updated_venues = filter_by_current_band(Venue).active.where('venues.updated_at > ?', since).limit(50)
 
+      # Get updated practices. RSVP writes bump the practice's updated_at
+      # (PracticeAvailability belongs_to :practice, touch: true) so
+      # availability changes ride the same feed.
+      updated_practices = filter_by_current_band(Practice).where('updated_at > ?', since).limit(100)
+
       # Tombstones: records the client should purge. Clients apply changes
       # first, then deletions — if a resource appears in both, the deletion
       # wins (docs/api-contracts-guidelines.md section 7).
@@ -1698,6 +2124,17 @@ class Routes::MobileAPI < Sinatra::Base
               id: venue.id,
               name: venue.name,
               updated_at: venue.updated_at.iso8601,
+              action: 'update'
+            }
+          },
+          practices: updated_practices.map { |practice|
+            {
+              id: practice.id,
+              title: practice.title,
+              start_date: practice.start_date.strftime('%Y-%m-%d'),
+              end_date: practice.end_date.strftime('%Y-%m-%d'),
+              status: practice.status,
+              updated_at: practice.updated_at.iso8601,
               action: 'update'
             }
           }

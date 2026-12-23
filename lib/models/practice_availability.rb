@@ -1,5 +1,8 @@
 class PracticeAvailability < ActiveRecord::Base
-  belongs_to :practice
+  # touch: true bumps the practice's updated_at whenever a member's RSVP
+  # changes, so /api/mobile/sync/delta reports availability updates without
+  # a separate feed.
+  belongs_to :practice, touch: true
   belongs_to :user
 
   validates :specific_date, presence: true

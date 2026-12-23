@@ -165,17 +165,18 @@ Pagination is used only on mobile API list endpoints (`/api/mobile/gigs`, `/api/
 The mobile sync system provides two endpoints:
 
 - `GET /api/mobile/sync/manifest` — returns `last_modified` timestamps and `counts` per resource type for the current band (songs/venues count active records only) plus `pending_deletions` (undrained tombstones).
-- `GET /api/mobile/sync/delta?since=<ISO8601>` — returns records updated after `since` (defaults to 24 hours ago). Hard-capped at 100 gigs, 100 songs, 50 venues per response.
+- `GET /api/mobile/sync/delta?since=<ISO8601>` — returns records updated after `since` (defaults to 24 hours ago). Hard-capped at 100 gigs, 100 songs, 100 practices, 50 venues per response.
 
 Records in `changes` include an `action` field (currently always `"update"`). Both endpoints wrap responses in `{ "data": ... }`.
 
 ### Deletion propagation (tombstones)
 
-Hard-deleted gigs and archived or destroyed songs/venues never appear in `changes` — clients learn about them from the `deletions` array, backed by the `sync_deletions` table:
+Hard-deleted gigs and practices and archived or destroyed songs/venues never appear in `changes` — clients learn about them from the `deletions` array, backed by the `sync_deletions` table:
 
 - Gig destroy → one tombstone for the gig's band.
 - Song archive or destroy → one tombstone per band sharing the song (songs are many-to-many via `songs_bands`; archive is global, and the tombstones mirror that quirk).
 - Venue archive or destroy → one tombstone for the venue's band.
+- Practice destroy → one tombstone for the practice's band.
 - Unarchive removes the tombstone — the record re-enters via `changes` on its next update.
 
 ```json
@@ -187,10 +188,11 @@ Hard-deleted gigs and archived or destroyed songs/venues never appear in `change
     "changes": {
       "gigs": [{ "id": 1, "name": "...", "action": "update" }],
       "songs": [{ "id": 2, "title": "...", "action": "update" }],
-      "venues": [{ "id": 3, "name": "...", "action": "update" }]
+      "venues": [{ "id": 3, "name": "...", "action": "update" }],
+      "practices": [{ "id": 4, "title": "...", "status": "active", "action": "update" }]
     },
     "deletions": [
-      { "resource_type": "gig", "resource_id": 42, "deleted_at": "2026-12-21T09:00:00Z" }
+      { "resource_type": "practice", "resource_id": 42, "deleted_at": "2026-12-21T09:00:00Z" }
     ]
   }
 }
@@ -202,7 +204,7 @@ Hard-deleted gigs and archived or destroyed songs/venues never appear in `change
 - Parse `since` with `Time.parse` and rescue `ArgumentError` with a 400.
 - Guard both endpoints with `require_api_auth` (they are mobile JWT endpoints) and check `current_band` presence.
 - Apply updates before deletions: if a resource appears in both `changes` and `deletions` in one response, the deletion wins — the client purges it.
-- `changes` for songs and venues include active records only (`.active` scope); archived records surface exclusively as deletions.
+- `changes` for songs and venues include active records only (`.active` scope); archived records surface exclusively as deletions. Practices have no archived state — they are hard-deleted and surface as `practice` tombstones.
 - Tombstones are retained for 30 days, then pruned. When `since` predates the retention window the response sets `full_sync_required: true` — discard local state and resync from scratch instead of applying the delta.
 
 ## 8. Gig Mode Endpoints (Live Updates / Polling)
@@ -246,7 +248,7 @@ All four require `require_api_auth` and an explicit `band_id` (or the mobile ban
 All data access must be scoped to the current band using `filter_by_current_band(ModelClass)`. This helper handles the join logic per model type:
 
 - `Song` — joins through `bands` (many-to-many).
-- `Gig`, `Venue` — filters by `band: current_band` (belongs_to).
+- `Gig`, `Venue`, `Practice` — filters by `band: current_band` (belongs_to).
 
 **Rules:**
 
@@ -330,6 +332,7 @@ All endpoints follow the rules in this document: `require_api_auth`, client-supp
 | Gig Mode (#21) | `GET /gigs/:id/gig_mode`, `GET /gigs/:id/live_updates`, `GET /gigs/:id/navigation`, `POST /gigs/:gig_id/songs/:song_id/practice_state` |
 | Songs | `GET /songs`, `GET /songs/:id`, `POST /songs`, `PUT /songs/:id` |
 | Venues | `GET /venues`, `GET /venues/:id`, `POST /venues`, `PUT /venues/:id`, `POST /venues/:id/archive`, `POST /venues/:id/unarchive`, `DELETE /venues/:id` |
+| Practices (#29) | `GET /practices?scope=upcoming\|past`, `POST /practices`, `GET /practices/:id`, `PUT /practices/:id`, `DELETE /practices/:id`, `POST /practices/:id/availability`, `POST /practices/:id/finalize`, `POST /practices/:id/reopen` |
 | Sync (#17) | `GET /sync/manifest`, `GET /sync/delta` (tombstone `deletions`, `full_sync_required`) |
 
 #### Setlist write semantics (#27)
@@ -350,11 +353,22 @@ Mirrors the web venue form: `name`, `location`, `contact_name`, `phone_number` r
 - `POST /venues/:id/archive` / `POST /venues/:id/unarchive` — soft-delete toggle; tombstones are recorded/cleared by the #17 model hooks, and `updated_at` bumps so `/sync/delta` reports the change. Archived venues drop out of the delta's active feed as deletions.
 - `DELETE /venues/:id` — hard delete; tombstone recorded. Returns **422** (not 500) when gigs still reference the venue — archive it instead.
 
+#### Practice write semantics (#29)
+
+Mirrors the web routes (`lib/routes/practices.rb`). Dates are `YYYY-MM-DD`; `start_time` is parsed to UTC the same way the web form does it. `PUT`, `DELETE`, `finalize`, and `reopen` are restricted to the practice creator or a band owner (403 otherwise); reads and RSVPs are open to every band member. Every write response carries the full detail payload (dates list, all members' RSVP rows, per-date summary counts, `best_practice_date`).
+
+- `GET /practices?scope=upcoming|past` — paginated (§6), ascending by `start_date`. `upcoming` (default) is `end_date >= today`; `past` is ended practices. Unknown scope → 400.
+- `POST /practices` — `start_date`/`end_date` required (400 when missing or malformed, including `start_time`); model validations (end ≥ start, no overlapping practice, duration > 0) surface as 422 `details`.
+- `PUT /practices/:id` — full replace like the web form: absent optional fields are cleared. Moving the date range destroys all RSVPs (web parity).
+- `DELETE /practices/:id` — hard delete; `practice` tombstone recorded by the model hook.
+- `POST /practices/:id/availability` — self-report RSVP: `dates` is an array of `{ date, availability, notes? }` entries that **replaces the current user's** RSVPs for the practice (empty array clears them; other members' rows are never touched). The whole batch is validated before any write — invalid entries (bad date, date outside the practice period, unknown `availability` value, duplicate date) return 422 `details` and leave stored RSVPs intact.
+- `POST /practices/:id/finalize` / `POST /practices/:id/reopen` — idempotent status flips; `finalize` responses carry `best_practice_date` computed from collected RSVPs.
+- RSVP writes bump the practice's `updated_at` (`PracticeAvailability` touches its practice), so `/sync/delta` reports availability changes as practice updates.
+
 ### Planned
 
 | Area | Ticket | Endpoints |
 |---|---|---|
-| Practices | #29 | `GET /practices?scope=upcoming\|past`, `POST /practices`, `GET /practices/:id`, `PUT /practices/:id`, `DELETE /practices/:id`, `POST /practices/:id/availability`, `POST /practices/:id/finalize`, `POST /practices/:id/reopen` — plus `practices` in manifest/delta + destroy tombstones |
 | Calendar | #30 | `GET /calendar?start=&end=`, `GET /blackout_dates?start=&end=`, `POST /blackout_dates`, `POST /blackout_dates/bulk`, `DELETE /blackout_dates/bulk`, `DELETE /blackout_dates/:date` (blackout dates are **user-scoped**) |
 | Bands (core) | #31 | `GET /bands`, `POST /bands`, `GET /bands/:id`, `PUT /bands/:id`, `DELETE /bands/:id`, `POST /bands/:id/members`, `DELETE /bands/:id/members/:user_id`, `PATCH /bands/:id/members/:user_id`, `POST /bands/:id/transfer_ownership`, `POST /bands/:id/copy_songs` |
 | Band settings | #32 | `PUT /bands/:id/settings/google_calendar`, `POST /bands/:id/google_calendar/test`, `POST /bands/:id/google_calendar/sync`, `PUT /bands/:id/settings/public_schedule`, `PUT /bands/:id/settings/public_songs`, `PUT /bands/:id/settings/social_media` |

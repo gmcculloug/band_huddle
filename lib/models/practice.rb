@@ -16,6 +16,10 @@ class Practice < ActiveRecord::Base
   scope :active, -> { where(status: 'active') }
   scope :for_date_range, ->(start_date, end_date) { where('start_date <= ? AND end_date >= ?', end_date, start_date) }
 
+  # Practices are hard-deleted; the tombstone is the only trace left for
+  # delta-sync clients (docs/api-contracts-guidelines.md section 7).
+  after_destroy :record_sync_tombstone
+
   # For backward compatibility - now just returns end_date
   def week_end_date
     end_date
@@ -270,6 +274,10 @@ class Practice < ActiveRecord::Base
   end
 
   private
+
+  def record_sync_tombstone
+    SyncDeletion.record!(band_id: band_id, resource_type: 'practice', resource_id: id)
+  end
 
   def end_date_after_start_date
     return unless start_date && end_date

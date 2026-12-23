@@ -122,6 +122,8 @@ module ApplicationHelpers
       collection.where(band: current_band)
     when 'Venue'
       collection.where(band: current_band)
+    when 'Practice'
+      collection.where(band: current_band)
     else
       collection
     end

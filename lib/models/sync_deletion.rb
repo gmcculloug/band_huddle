@@ -11,7 +11,7 @@
 # because pruned tombstones can no longer be delivered.
 class SyncDeletion < ActiveRecord::Base
   RETENTION = 30.days
-  RESOURCE_TYPES = %w[gig song venue].freeze
+  RESOURCE_TYPES = %w[gig song venue practice].freeze
 
   belongs_to :band
 
