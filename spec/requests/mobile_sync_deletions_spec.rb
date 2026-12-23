@@ -138,6 +138,76 @@ RSpec.describe 'Mobile sync deletions', type: :request do
     end
   end
 
+  # ======================================================================
+  # Truncation signaling (issue #38): each changes section is capped and
+  # the response must tell the client when it was truncated so it takes
+  # the purge + full resync path instead of advancing its anchor past
+  # stranded records.
+  # ======================================================================
+  describe 'change caps and truncation' do
+    it 'flags truncated + full_sync_required when songs exceed the cap' do
+      create_list(:song, 101).each { |song| SongBand.create!(song: song, band: band) }
+
+      data = fetch_delta
+
+      expect(data['changes']['songs'].length).to eq(100)
+      expect(data['truncated']).to be true
+      expect(data['full_sync_required']).to be true
+    end
+
+    it 'flags truncated when gigs exceed the cap' do
+      create_list(:gig, 101, band: band, performance_date: Date.current + 7)
+
+      data = fetch_delta
+
+      expect(data['changes']['gigs'].length).to eq(100)
+      expect(data['truncated']).to be true
+      expect(data['full_sync_required']).to be true
+    end
+
+    it 'flags truncated when venues exceed the cap' do
+      create_list(:venue, 51, band: band)
+
+      data = fetch_delta
+
+      expect(data['changes']['venues'].length).to eq(50)
+      expect(data['truncated']).to be true
+      expect(data['full_sync_required']).to be true
+    end
+
+    it 'flags truncated when practices exceed the cap' do
+      101.times do |i|
+        create(:practice, band: band, created_by_user: user,
+                          start_date: Date.current + i.days, end_date: Date.current + i.days)
+      end
+
+      data = fetch_delta
+
+      expect(data['changes']['practices'].length).to eq(100)
+      expect(data['truncated']).to be true
+      expect(data['full_sync_required']).to be true
+    end
+
+    it 'does not flag truncation at exactly the cap' do
+      create_list(:song, 100).each { |song| SongBand.create!(song: song, band: band) }
+
+      data = fetch_delta
+
+      expect(data['changes']['songs'].length).to eq(100)
+      expect(data['truncated']).to be false
+      expect(data['full_sync_required']).to be false
+    end
+
+    it 'never mixes truncation into the tombstone-floor signal' do
+      # Old since: resync is required for tombstone reasons, but nothing
+      # is truncated — the two causes stay distinguishable on the wire.
+      data = fetch_delta(since: 31.days.ago.iso8601)
+
+      expect(data['full_sync_required']).to be true
+      expect(data['truncated']).to be false
+    end
+  end
+
   describe 'manifest' do
     it 'exposes pending deletion counts and active-only song/venue counts' do
       doomed_gig = create(:gig, band: band, performance_date: Date.current + 7)

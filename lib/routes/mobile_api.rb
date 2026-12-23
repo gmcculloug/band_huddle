@@ -2072,22 +2072,49 @@ class Routes::MobileAPI < Sinatra::Base
       # from scratch instead of applying this delta.
       full_sync_required = since < SyncDeletion.retention_floor
 
+      # Each changes section is capped (issue #38). A section hitting its
+      # cap means the response is truncated: records past the cap would
+      # strand forever once the client advances its anchor to generated_at,
+      # because their updated_at is older than every future anchor. Flag
+      # truncation and fold it into full_sync_required so clients take the
+      # existing purge + resync recovery path instead of silently applying
+      # a partial delta. Detection uses the cap + 1 trick: fetch one row
+      # past the cap, then slice the overflow back off.
+      gig_cap = 100
+      song_cap = 100
+      venue_cap = 50
+      practice_cap = 100
+
       # Get updated gigs
       updated_gigs = filter_by_current_band(Gig).where('updated_at > ?', since)
                                                  .includes(:venue, gig_songs: :song)
-                                                 .limit(100)
+                                                 .limit(gig_cap + 1).to_a
+      truncated_gigs = updated_gigs.size > gig_cap
+      updated_gigs = updated_gigs.first(gig_cap)
 
       # Get updated songs. Archived songs are dead to the band — they arrive
       # via the deletions feed, never as updates.
-      updated_songs = filter_by_current_band(Song).active.where('songs.updated_at > ?', since).limit(100)
+      updated_songs = filter_by_current_band(Song).active.where('songs.updated_at > ?', since)
+                                                  .limit(song_cap + 1).to_a
+      truncated_songs = updated_songs.size > song_cap
+      updated_songs = updated_songs.first(song_cap)
 
       # Get updated venues
-      updated_venues = filter_by_current_band(Venue).active.where('venues.updated_at > ?', since).limit(50)
+      updated_venues = filter_by_current_band(Venue).active.where('venues.updated_at > ?', since)
+                                                    .limit(venue_cap + 1).to_a
+      truncated_venues = updated_venues.size > venue_cap
+      updated_venues = updated_venues.first(venue_cap)
 
       # Get updated practices. RSVP writes bump the practice's updated_at
       # (PracticeAvailability belongs_to :practice, touch: true) so
       # availability changes ride the same feed.
-      updated_practices = filter_by_current_band(Practice).where('updated_at > ?', since).limit(100)
+      updated_practices = filter_by_current_band(Practice).where('updated_at > ?', since)
+                                                          .limit(practice_cap + 1).to_a
+      truncated_practices = updated_practices.size > practice_cap
+      updated_practices = updated_practices.first(practice_cap)
+
+      truncated = truncated_gigs || truncated_songs || truncated_venues || truncated_practices
+      full_sync_required ||= truncated
 
       # Tombstones: records the client should purge. Clients apply changes
       # first, then deletions — if a resource appears in both, the deletion
@@ -2104,6 +2131,7 @@ class Routes::MobileAPI < Sinatra::Base
         since: since.iso8601,
         generated_at: Time.current.iso8601,
         full_sync_required: full_sync_required,
+        truncated: truncated,
         changes: {
           gigs: updated_gigs.map { |gig|
             {

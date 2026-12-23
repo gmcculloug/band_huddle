@@ -166,7 +166,7 @@ Pagination is used only on mobile API list endpoints (`/api/mobile/gigs`, `/api/
 The mobile sync system provides two endpoints:
 
 - `GET /api/mobile/sync/manifest` — returns `last_modified` timestamps and `counts` per resource type for the current band (songs/venues count active records only) plus `pending_deletions` (undrained tombstones).
-- `GET /api/mobile/sync/delta?since=<ISO8601>` — returns records updated after `since` (defaults to 24 hours ago). Hard-capped at 100 gigs, 100 songs, 100 practices, 50 venues per response.
+- `GET /api/mobile/sync/delta?since=<ISO8601>` — returns records updated after `since` (defaults to 24 hours ago). Hard-capped at 100 gigs, 100 songs, 100 practices, 50 venues per response; a response that hits any cap is flagged `truncated` (see below).
 
 Records in `changes` include an `action` field (currently always `"update"`). Both endpoints wrap responses in `{ "data": ... }`.
 
@@ -186,6 +186,7 @@ Hard-deleted gigs and practices and archived or destroyed songs/venues never app
     "since": "2026-12-22T10:00:00Z",
     "generated_at": "2026-12-22T10:05:00Z",
     "full_sync_required": false,
+    "truncated": false,
     "changes": {
       "gigs": [{ "id": 1, "name": "...", "action": "update" }],
       "songs": [{ "id": 2, "title": "...", "action": "update" }],
@@ -207,6 +208,7 @@ Hard-deleted gigs and practices and archived or destroyed songs/venues never app
 - Apply updates before deletions: if a resource appears in both `changes` and `deletions` in one response, the deletion wins — the client purges it.
 - `changes` for songs and venues include active records only (`.active` scope); archived records surface exclusively as deletions. Practices have no archived state — they are hard-deleted and surface as `practice` tombstones.
 - Tombstones are retained for 30 days, then pruned. When `since` predates the retention window the response sets `full_sync_required: true` — discard local state and resync from scratch instead of applying the delta.
+- **Truncation (#38):** when any `changes` section hits its cap the response sets `truncated: true` **and** `full_sync_required: true`. The capped section still carries its first N records (legacy clients see no shape change), but a truncated delta must **not** be applied and must **not** advance the client's anchor to `generated_at` — records past the cap have `updated_at` older than that anchor and would strand forever. Purge local state and resync from scratch instead; the response's `truncated` flag distinguishes this from the tombstone-floor cause (which reports `truncated: false`). Realistic triggers: bulk song imports, season-setup gig sprees, venue archive/unarchive cleanups, RSVP storms.
 
 ## 8. Gig Mode Endpoints (Live Updates / Polling)
 
@@ -336,7 +338,7 @@ All endpoints follow the rules in this document: `require_api_auth`, client-supp
 | Practices (#29) | `GET /practices?scope=upcoming\|past`, `POST /practices`, `GET /practices/:id`, `PUT /practices/:id`, `DELETE /practices/:id`, `POST /practices/:id/availability`, `POST /practices/:id/finalize`, `POST /practices/:id/reopen` |
 | Calendar (#30) | `GET /calendar?start=&end=`, `GET /blackout_dates?start=&end=`, `POST /blackout_dates`, `POST /blackout_dates/bulk`, `DELETE /blackout_dates/bulk`, `DELETE /blackout_dates/:date` |
 | Bands (#31) | `GET /bands`, `POST /bands`, `GET /bands/:id`, `PUT /bands/:id`, `DELETE /bands/:id`, `POST /bands/:id/members`, `DELETE /bands/:id/members/:user_id`, `PATCH /bands/:id/members/:user_id`, `POST /bands/:id/transfer_ownership`, `POST /bands/:id/copy_songs` |
-| Sync (#17) | `GET /sync/manifest`, `GET /sync/delta` (tombstone `deletions`, `full_sync_required`) |
+| Sync (#17) | `GET /sync/manifest`, `GET /sync/delta` (tombstone `deletions`, `full_sync_required`, `truncated` → purge + resync) |
 
 #### Setlist write semantics (#27)
 
