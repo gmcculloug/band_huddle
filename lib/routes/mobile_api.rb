@@ -2527,6 +2527,401 @@ class Routes::MobileAPI < Sinatra::Base
     end
   end
 
+  # ============================================================================
+  # MOBILE BAND MANAGEMENT API (issue #31)
+  # ============================================================================
+  # Web parity for lib/routes/bands.rb, JSON-ified. Band lookups are
+  # membership-scoped (user_bands.find — never Band.find), so a band the
+  # caller does not belong to is a 404, like the web's RecordNotFound.
+  # Band switching needs no endpoint: the client sends band_id explicitly
+  # (decision recorded in #8).
+
+  get '/api/mobile/bands' do
+    require_api_auth
+    content_type :json
+
+    begin
+      bands = user_bands
+
+      {
+        data: bands.map { |band| band_data(band) },
+        meta: {
+          total_count: bands.count,
+          last_modified: bands.maximum(:updated_at)&.iso8601
+        }
+      }.to_json
+
+    rescue => e
+      status 500
+      { error: 'Failed to fetch bands' }.to_json
+    end
+  end
+
+  # Create a band: the caller becomes its owner. Web parity on the
+  # first-band side effect (last_selected_band_id), which the client-held
+  # band_id fallback uses; the client then sends the new band's id
+  # explicitly.
+  post '/api/mobile/bands' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = Band.new(name: params[:name], notes: params[:notes])
+      band.owner = current_user
+
+      if band.save
+        UserBand.create!(band: band, user: current_user, role: 'owner')
+        current_user.update(last_selected_band_id: band.id) if current_user.bands.count == 1
+
+        status 201
+        { success: true, data: band_data(band, detail: true) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: band.errors.full_messages }.to_json
+      end
+
+    rescue => e
+      status 500
+      { error: 'Failed to create band' }.to_json
+    end
+  end
+
+  get '/api/mobile/bands/:id' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+
+      {
+        data: band_data(band, detail: true),
+        meta: { band_id: band.id, last_modified: band.updated_at.iso8601 }
+      }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to fetch band' }.to_json
+    end
+  end
+
+  # Update basic fields. Full replace like the practice PUT: an absent
+  # notes is cleared. Settings (calendar, public pages, social) live in
+  # the band-settings ticket (#32). Any member can edit (web parity).
+  put '/api/mobile/bands/:id' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+
+      band.assign_attributes(name: params[:name], notes: params[:notes])
+
+      if band.save
+        { success: true, data: band_data(band, detail: true) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: band.errors.full_messages }.to_json
+      end
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to update band' }.to_json
+    end
+  end
+
+  delete '/api/mobile/bands/:id' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+
+      unless band.owned_by?(current_user)
+        status 403
+        return { error: 'Only the band owner can delete this band' }.to_json
+      end
+
+      band.destroy
+
+      { success: true, data: { id: band.id, deleted: true } }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to delete band' }.to_json
+    end
+  end
+
+  # Add an existing user by email (web add_user parity: owner only,
+  # member role by default). Web looks up by username; the mobile spec
+  # uses the email the iOS contact picker hands over. Lookup is
+  # case-insensitive like the web's username lookup.
+  post '/api/mobile/bands/:id/members' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+
+      unless band.owned_by?(current_user)
+        status 403
+        return { error: 'Only band owners can add new members' }.to_json
+      end
+
+      email = params[:email].to_s.strip
+
+      if email.blank?
+        status 422
+        return { error: 'Validation failed', details: ['Email cannot be blank'] }.to_json
+      end
+
+      role = params[:role].presence || 'member'
+
+      unless %w[member owner].include?(role)
+        status 422
+        return { error: "Invalid role. Must be 'member' or 'owner'" }.to_json
+      end
+
+      user = User.where('LOWER(email) = ?', email.downcase).first
+
+      if user.nil?
+        status 404
+        return { error: "No user found with email '#{email}'" }.to_json
+      end
+
+      if band.users.include?(user)
+        status 422
+        return { error: "'#{user.username}' is already a member of this band" }.to_json
+      end
+
+      UserBand.create!(band: band, user: user, role: role)
+
+      { success: true, data: band_data(band.reload, detail: true) }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to add member' }.to_json
+    end
+  end
+
+  # Remove a member. Permission rules mirror web remove_user: members can
+  # always remove themselves; only owners can remove others; owners are
+  # protected from removal by others; the last member and the last owner
+  # cannot be removed.
+  delete '/api/mobile/bands/:id/members/:user_id' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+      user_to_remove = User.find(params[:user_id])
+
+      if user_to_remove.id != current_user.id && !band.owned_by?(current_user)
+        status 403
+        return { error: 'Only band owners can remove other members' }.to_json
+      end
+
+      if user_to_remove.id != current_user.id && band.owner_of?(user_to_remove)
+        status 422
+        return { error: 'Cannot remove an owner. Change their role to member first or have them transfer ownership.' }.to_json
+      end
+
+      if band.users.count <= 1
+        status 422
+        return { error: 'Cannot remove the last member from the band' }.to_json
+      end
+
+      if band.owner_of?(user_to_remove) && band.owners.count <= 1
+        status 422
+        return { error: 'Cannot remove the last owner from the band. Add another owner first.' }.to_json
+      end
+
+      user_band = UserBand.find_by(band: band, user: user_to_remove)
+
+      if user_band
+        user_band.destroy
+        { success: true, data: { user_id: user_to_remove.id, removed: true } }.to_json
+      else
+        status 404
+        { error: 'User is not a member of this band' }.to_json
+      end
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band or user not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to remove member' }.to_json
+    end
+  end
+
+  # Change a member's role (web change_membership parity: owners only,
+  # last owner cannot be demoted). owner_id is repointed to the first
+  # remaining owner like the web route.
+  patch '/api/mobile/bands/:id/members/:user_id' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+      user = User.find(params[:user_id])
+      new_role = params[:role]
+
+      unless band.owned_by?(current_user)
+        status 403
+        return { error: 'Only band owners can change membership roles' }.to_json
+      end
+
+      unless %w[member owner].include?(new_role)
+        status 422
+        return { error: "Invalid role. Must be 'member' or 'owner'" }.to_json
+      end
+
+      user_band = UserBand.find_by(band: band, user: user)
+
+      unless user_band
+        status 404
+        return { error: 'User is not a member of this band' }.to_json
+      end
+
+      if user_band.owner? && new_role == 'member' && band.owners.count <= 1
+        status 422
+        return { error: 'Cannot remove the last owner from the band. Add another owner first.' }.to_json
+      end
+
+      user_band.update!(role: new_role)
+
+      # Web parity: keep owner_id pointing at an owner (first by join age).
+      # Queried fresh — the band's owners association may be stale after
+      # the role change above.
+      first_owner = UserBand.where(band: band, role: 'owner').order(:id).first
+      band.update_column(:owner_id, first_owner.user_id) if first_owner
+
+      { success: true, data: band_data(band.reload, detail: true) }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band or user not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to change member role' }.to_json
+    end
+  end
+
+  # Promote a member to owner (web transfer_ownership parity: owners
+  # only; the caller keeps their own owner role — web "transfer" adds an
+  # owner rather than swapping).
+  post '/api/mobile/bands/:id/transfer_ownership' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+      new_owner = User.find(params[:user_id])
+
+      unless band.owned_by?(current_user)
+        status 403
+        return { error: 'Only band owners can transfer ownership' }.to_json
+      end
+
+      user_band = UserBand.find_by(band: band, user: new_owner)
+
+      unless user_band
+        status 404
+        return { error: 'The new owner must be a member of this band' }.to_json
+      end
+
+      if user_band.owner?
+        status 422
+        return { error: "'#{new_owner.username}' is already an owner of this band" }.to_json
+      end
+
+      user_band.update!(role: 'owner')
+
+      # Web parity: keep owner_id pointing at an owner (first by join age).
+      first_owner = UserBand.where(band: band, role: 'owner').order(:id).first
+      band.update_column(:owner_id, first_owner.user_id) if first_owner
+
+      { success: true, data: band_data(band.reload, detail: true) }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band or user not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to transfer ownership' }.to_json
+    end
+  end
+
+  # Copy the source band's active songs into this band. Songs are shared
+  # records joined per band, so the copy creates songs_bands rows rather
+  # than duplicating Song records — edits to a copied song propagate to
+  # every band sharing it, matching the song model's archive/tombstone
+  # behavior. Songs already in the target are skipped (idempotent), and
+  # archived songs are not copied. Each newly shared song is touched so
+  # /sync/delta reports it to this band's clients — a bare join row does
+  # not bump songs.updated_at.
+  post '/api/mobile/bands/:id/copy_songs' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+
+      unless params[:source_band_id].present?
+        status 422
+        return { error: 'Validation failed', details: ['Source band is required'] }.to_json
+      end
+
+      source_band = user_bands.find(params[:source_band_id])
+
+      if source_band.id == band.id
+        status 422
+        return { error: 'Source band cannot be the same as the target band' }.to_json
+      end
+
+      copied_count = 0
+      skipped_existing = 0
+
+      Song.joins(:bands)
+          .where(bands: { id: source_band.id }, archived: false)
+          .find_each do |song|
+        if SongBand.find_by_song_and_band(song, band)
+          skipped_existing += 1
+        else
+          SongBand.create!(song: song, band: band)
+          song.touch
+          copied_count += 1
+        end
+      end
+
+      { success: true, data: {
+        source_band_id: source_band.id,
+        target_band_id: band.id,
+        copied_count: copied_count,
+        skipped_existing: skipped_existing
+      } }.to_json
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to copy songs' }.to_json
+    end
+  end
+
   # JSON 404 catch-all for unknown mobile paths. Without it, unmatched
   # requests fall through the Rack stack to the main app and get its HTML
   # 404 page — useless to a native client. This also gives unsupported API
@@ -2662,5 +3057,54 @@ class Routes::MobileAPI < Sinatra::Base
     entry[:venue] = gig.venue ? { id: gig.venue.id, name: gig.venue.name } : nil if include_venue
     entry[:band] = { id: gig.band_id, name: gig.band.name } if include_band
     entry
+  end
+
+  # Band payload shared by the mobile band endpoints (issue #31). Every
+  # payload carries updated_at — the sync manifest tracks band.updated_at,
+  # so the client cache can age band records the same way as everything
+  # else. `detail` adds the member list; counts are always included so the
+  # band list doubles as a summary.
+  def band_data(band, detail: false)
+    user_band = current_user.user_bands.find_by(band: band)
+
+    data = {
+      id: band.id,
+      name: band.name,
+      slug: band.slug,
+      notes: band.notes,
+      role: user_band&.role || 'member',
+      owner_id: band.owner_id,
+      created_at: band.created_at.iso8601,
+      updated_at: band.updated_at.iso8601,
+      counts: band_counts(band)
+    }
+
+    data[:members] = band.user_bands.includes(:user).map { |ub| member_data(ub) } if detail
+
+    data
+  end
+
+  # Per-band counts. Mirrors the sync manifest's count semantics (active
+  # songs/venues, all gigs/practices) so the numbers agree across surfaces.
+  def band_counts(band)
+    {
+      members: band.user_bands.count,
+      gigs: band.gigs.count,
+      songs: band.songs.active.count,
+      venues: band.venues.active.count,
+      practices: band.practices.count
+    }
+  end
+
+  def member_data(user_band)
+    user = user_band.user
+    {
+      id: user.id,
+      username: user.username,
+      display_name: user.display_name,
+      email: user.email,
+      role: user_band.role,
+      joined_at: user_band.created_at.iso8601
+    }
   end
 end

@@ -335,6 +335,7 @@ All endpoints follow the rules in this document: `require_api_auth`, client-supp
 | Venues | `GET /venues`, `GET /venues/:id`, `POST /venues`, `PUT /venues/:id`, `POST /venues/:id/archive`, `POST /venues/:id/unarchive`, `DELETE /venues/:id` |
 | Practices (#29) | `GET /practices?scope=upcoming\|past`, `POST /practices`, `GET /practices/:id`, `PUT /practices/:id`, `DELETE /practices/:id`, `POST /practices/:id/availability`, `POST /practices/:id/finalize`, `POST /practices/:id/reopen` |
 | Calendar (#30) | `GET /calendar?start=&end=`, `GET /blackout_dates?start=&end=`, `POST /blackout_dates`, `POST /blackout_dates/bulk`, `DELETE /blackout_dates/bulk`, `DELETE /blackout_dates/:date` |
+| Bands (#31) | `GET /bands`, `POST /bands`, `GET /bands/:id`, `PUT /bands/:id`, `DELETE /bands/:id`, `POST /bands/:id/members`, `DELETE /bands/:id/members/:user_id`, `PATCH /bands/:id/members/:user_id`, `POST /bands/:id/transfer_ownership`, `POST /bands/:id/copy_songs` |
 | Sync (#17) | `GET /sync/manifest`, `GET /sync/delta` (tombstone `deletions`, `full_sync_required`) |
 
 #### Setlist write semantics (#27)
@@ -373,11 +374,24 @@ Mirrors the web calendar (`lib/routes/calendar.rb`). `GET /calendar?start=&end=`
 
 Blackout dates are **user-scoped**, not band-scoped: the CRUD endpoints never filter by `band_id`, and they do not ride `/sync/*` (band-scoped surface). `DELETE /blackout_dates/:date` is a 404 for a date another user owns. `GET /blackout_dates?start=&end=` lists the caller's own dates unpaginated (user-scoped and naturally bounded — the model forbids past dates; `meta` carries `total_count`/`last_modified`); `start`/`end` are optional filters. `POST /blackout_dates` is a single `{ date, reason? }` create — duplicates and past dates are 422 `details` (validation semantics, like the practice endpoints). `POST /blackout_dates/bulk` creates an inclusive `{ start_date, end_date, reason? }` range: existing and past dates are skipped and counted (`created_count`/`skipped_existing`/`skipped_past`) so the call is idempotent; capped at 366 days per call. `DELETE /blackout_dates/bulk` deletes the caller's dates in an inclusive range and reports `deleted_count`.
 
+#### Band management semantics (#31)
+
+Mirrors `lib/routes/bands.rb`. Every band lookup is membership-scoped (`user_bands` — never `Band.find`), so a band the caller does not belong to is a **404**. Band payloads always carry `updated_at` (the sync manifest tracks band records) plus per-band `counts` that mirror the manifest's semantics (active songs/venues, all gigs/practices); the detail shape (create/show/update/member responses) adds the `members` roster (`id`/`username`/`display_name`/`email`/`role`/`joined_at`).
+
+- `GET /bands` — the caller's bands, unpaginated (naturally bounded); `meta.total_count`/`last_modified`.
+- `POST /bands` — `{ name, notes? }`; creates the band + owner membership. Web parity: the user's **first** band becomes `last_selected_band_id` (the client then sends its id as `band_id`). 201 on success; band validations (name presence, global name uniqueness) surface as 422 `details`.
+- `GET /bands/:id` / `PUT /bands/:id` — show/update. Any member can edit (web parity). `PUT` is a full replace of the basic fields like the practice `PUT`: an absent `notes` is cleared. Settings (calendar, public pages, social) are #32.
+- `DELETE /bands/:id` — owner only (403 otherwise); destroys the band and its memberships.
+- `POST /bands/:id/members` — `{ email, role? }` (role defaults to `member`). Web `add_user` parity with email lookup (case-insensitive) instead of username: owner only (403), blank email 422 `details`, unknown email 404, already-a-member 422.
+- `DELETE /bands/:id/members/:user_id` — web `remove_user` rules: members can always remove themselves, only owners remove others (403); owners cannot be removed by others (422); last member and last owner protected (422).
+- `PATCH /bands/:id/members/:user_id` — `{ role }`, web `change_membership` parity: owners only (403), invalid role 422, demoting the last owner 422. `owner_id` is repointed to the first remaining owner (join age order) on every role change, like the web route.
+- `POST /bands/:id/transfer_ownership` — `{ user_id }`: **adds** an owner (the caller keeps theirs — web parity; there is no swap). Owners only (403); target must be a member (404); already-owner 422.
+- `POST /bands/:id/copy_songs` — `{ source_band_id }`: copies the source band's active songs into this band. Songs are shared records joined per band, so the copy creates `songs_bands` rows rather than duplicating `Song` records (edits propagate to every band sharing the song — same model the song archive/tombstone behavior uses). Already-shared songs are skipped and counted (`copied_count`/`skipped_existing`, idempotent); archived source songs are not copied. The caller must belong to **both** bands (404 otherwise; same-band 422). Each newly shared song is touched so `/sync/delta` reports it to this band's clients — a bare join row does not bump `songs.updated_at`.
+
 ### Planned
 
 | Area | Ticket | Endpoints |
 |---|---|---|
-| Bands (core) | #31 | `GET /bands`, `POST /bands`, `GET /bands/:id`, `PUT /bands/:id`, `DELETE /bands/:id`, `POST /bands/:id/members`, `DELETE /bands/:id/members/:user_id`, `PATCH /bands/:id/members/:user_id`, `POST /bands/:id/transfer_ownership`, `POST /bands/:id/copy_songs` |
 | Band settings | #32 | `PUT /bands/:id/settings/google_calendar`, `POST /bands/:id/google_calendar/test`, `POST /bands/:id/google_calendar/sync`, `PUT /bands/:id/settings/public_schedule`, `PUT /bands/:id/settings/public_songs`, `PUT /bands/:id/settings/social_media` |
 | Profile / account | #33 | `GET /profile`, `PUT /profile`, `POST /profile/change_password` (revokes refresh tokens), `PUT /profile/settings/public`, `GET /profile/slug_availability`, `DELETE /account` (revokes refresh tokens; mirrors web ownership handoff) |
 | Signup | #34 | `POST /auth/signup` — user-entered `account_creation_code`; the creation secret never ships in the app binary |
