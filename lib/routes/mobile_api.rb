@@ -1692,6 +1692,137 @@ class Routes::MobileAPI < Sinatra::Base
   end
 
   # ============================================================================
+  # MOBILE SONG RECOMMENDATION REVIEW API (issue #35)
+  # ============================================================================
+  # Fans submit recommendations on the public songs page (web-only by
+  # design — device_id/ip rate-limited); these endpoints are the band-side
+  # review queue. Web parity: lib/routes/song_recommendations.rb. Band
+  # scoping goes through the client-held band context (current_band), the
+  # same gate every other band-scoped mobile endpoint uses.
+
+  # Review queue: band-scoped, newest first, paginated (§6); `pending` is
+  # the default filter, like the web review page.
+  get '/api/mobile/song_recommendations' do
+    require_api_auth
+    content_type :json
+
+    unless current_band
+      status 400
+      return { error: 'No band selected' }.to_json
+    end
+
+    status_filter = params[:status].presence || 'pending'
+    unless %w[pending approved rejected].include?(status_filter)
+      status 400
+      return { error: 'status must be pending, approved, or rejected' }.to_json
+    end
+
+    begin
+      page = [(params[:page] || 1).to_i, 1].max
+      per_page = [[(params[:per_page] || 20).to_i, 1].max, 50].min
+
+      recs = SongRecommendation.where(band: current_band, status: status_filter)
+                               .order(created_at: :desc)
+      total_count = recs.count
+      entries = recs.limit(per_page).offset((page - 1) * per_page)
+
+      {
+        data: entries.map { |rec| song_recommendation_data(rec) },
+        meta: {
+          total_count: total_count,
+          page: page,
+          per_page: per_page,
+          total_pages: (total_count.to_f / per_page).ceil,
+          status: status_filter,
+          last_modified: entries.maximum(:updated_at)&.iso8601
+        }
+      }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to fetch song recommendations' }.to_json
+    end
+  end
+
+  # Approve: promote a recommendation into the band's song list (web
+  # parity — provenance notes, key 'C', duration '0:00'; the song is a
+  # shared record linked through SongBand like every other song, so it
+  # enters delta sync automatically: its updated_at is fresh). The
+  # response carries the created song_id so the client can deep-link to
+  # the new song for detail edits.
+  #
+  # Deliberate divergence from the web route: only pending recommendations
+  # can be approved — the web route happily creates a second duplicate
+  # song for an already-approved rec, which a double-tapped or retried
+  # mobile request would trigger.
+  post '/api/mobile/song_recommendations/:id/approve' do
+    require_api_auth
+    content_type :json
+
+    unless current_band
+      status 400
+      return { error: 'No band selected' }.to_json
+    end
+
+    begin
+      rec = SongRecommendation.where(band: current_band).find(params[:id])
+
+      unless rec.status == 'pending'
+        status 422
+        return { error: 'Recommendation has already been reviewed' }.to_json
+      end
+
+      song = nil
+      SongRecommendation.transaction do
+        song_notes = 'Recommended via public song list'
+        song_notes += ": #{rec.notes}" if rec.notes.present?
+
+        song = Song.create!(title: rec.title, artist: rec.artist, key: 'C', duration: '0:00', notes: song_notes)
+        SongBand.find_or_create_by_song_and_band(song, current_band)
+        rec.update!(status: 'approved')
+      end
+
+      { success: true,
+        data: { recommendation: song_recommendation_data(rec.reload), song_id: song.id } }.to_json
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Recommendation not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to approve recommendation' }.to_json
+    end
+  end
+
+  # Reject: status update only (web parity) — no song is created.
+  post '/api/mobile/song_recommendations/:id/reject' do
+    require_api_auth
+    content_type :json
+
+    unless current_band
+      status 400
+      return { error: 'No band selected' }.to_json
+    end
+
+    begin
+      rec = SongRecommendation.where(band: current_band).find(params[:id])
+
+      unless rec.status == 'pending'
+        status 422
+        return { error: 'Recommendation has already been reviewed' }.to_json
+      end
+
+      rec.update!(status: 'rejected')
+
+      { success: true, data: { recommendation: song_recommendation_data(rec) } }.to_json
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Recommendation not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to reject recommendation' }.to_json
+    end
+  end
+
+  # ============================================================================
   # MOBILE VENUES API
   # ============================================================================
 
@@ -3793,6 +3924,21 @@ class Routes::MobileAPI < Sinatra::Base
       },
       created_at: user.created_at.iso8601,
       updated_at: user.updated_at.iso8601
+    }
+  end
+
+  # Recommendation payload shared by the mobile review endpoints (issue
+  # #35). Fan-submitted fields only — submission (device_id/ip rate
+  # limiting) stays on the public web surface.
+  def song_recommendation_data(rec)
+    {
+      id: rec.id,
+      title: rec.title,
+      artist: rec.artist,
+      notes: rec.notes,
+      status: rec.status,
+      created_at: rec.created_at.iso8601,
+      updated_at: rec.updated_at.iso8601
     }
   end
 

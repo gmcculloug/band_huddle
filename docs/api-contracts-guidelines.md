@@ -335,6 +335,7 @@ All endpoints follow the rules in this document: `require_api_auth`, client-supp
 | Setlists (#27) | `POST /gigs/:id/songs`, `DELETE /gigs/:id/songs/:gig_song_id`, `POST /gigs/:id/songs/reorder`, `PATCH /gigs/:id/songs/:gig_song_id/transition`, `POST /gigs/:id/setlist/copy_from` |
 | Gig Mode (#21) | `GET /gigs/:id/gig_mode`, `GET /gigs/:id/live_updates`, `GET /gigs/:id/navigation`, `POST /gigs/:gig_id/songs/:song_id/practice_state` |
 | Songs | `GET /songs`, `GET /songs/:id`, `POST /songs`, `PUT /songs/:id` |
+| Recommendations (#35) | `GET /song_recommendations`, `POST /song_recommendations/:id/approve`, `POST /song_recommendations/:id/reject` |
 | Venues | `GET /venues`, `GET /venues/:id`, `POST /venues`, `PUT /venues/:id`, `POST /venues/:id/archive`, `POST /venues/:id/unarchive`, `DELETE /venues/:id` |
 | Practices (#29) | `GET /practices?scope=upcoming\|past`, `POST /practices`, `GET /practices/:id`, `PUT /practices/:id`, `DELETE /practices/:id`, `POST /practices/:id/availability`, `POST /practices/:id/finalize`, `POST /practices/:id/reopen` |
 | Calendar (#30) | `GET /calendar?start=&end=`, `GET /blackout_dates?start=&end=`, `POST /blackout_dates`, `POST /blackout_dates/bulk`, `DELETE /blackout_dates/bulk`, `DELETE /blackout_dates/:date` |
@@ -421,11 +422,17 @@ User-scoped — no `band_id` anywhere in this group (band context is never consu
 
 `POST /auth/signup` — `{ name, email?, password, password_confirmation, account_creation_code }`. The credential twin of the OAuth exchange: same account rules (wrong/missing code → 403 with the web's message; existing email → 409, case-insensitive — same lookup the OAuth flow uses), and the same token-pair response as `POST /auth/token` (a brand-new user lands in an empty band list without touching the web). The creation code is **user-entered** — `BAND_HUDDLE_ACCT_CREATION_SECRET` never ships inside the app binary. There is no username field: the username is derived from `name` exactly the way the OAuth flow derives it from the provider name (`OauthService.generate_unique_username` — normalized to `[a-z0-9_]`, `_N` suffix on collision). Password policy mirrors web signup (6+ characters, confirmation must match); a blank email is allowed (web `/signup` parity). Throttled like login but keyed to the fixed `signup` username — there is no account to key on pre-registration, and the shared key makes failed creation-code attempts count globally, blunting distributed guessing of the shared secret. Validation failures are 422 `details` and do **not** count toward the throttle.
 
-### Planned
+#### Song recommendation review semantics (#35)
 
-| Area | Ticket | Endpoints |
-|---|---|---|
-| Recommendations | #35 | `GET /song_recommendations?status=`, `POST /song_recommendations/:id/approve`, `POST /song_recommendations/:id/reject` (fan submission stays on the public web) |
+Band-side review queue for fan-submitted recommendations — **submission stays on the public web** (audience-facing, `device_id`/`ip` rate-limited by the model); the mobile app reviews. Web parity: `lib/routes/song_recommendations.rb`. Any band member can review (web parity); scoping is the client-held band context like every other band-scoped endpoint (`band_id` in query/body; a non-member band is 403; no band at all is 400).
+
+- `GET /song_recommendations?status=pending|approved|rejected` — band-scoped, newest first, paginated (§6); `pending` is the default filter like the web review page, an unknown status is 400. `meta` adds `status` to the standard pagination keys.
+- `POST /song_recommendations/:id/approve` — web approve parity: creates a `Song` (provenance notes "Recommended via public song list[: fan notes]", key `'C'`, duration `'0:00'`) linked through `SongBand`, so the new song enters `/sync/delta` automatically via its fresh `updated_at` — no sync changes needed. The response carries `data.recommendation` plus the created `data.song_id` for deep-linking into the song editor.
+- `POST /song_recommendations/:id/reject` — status update only; no song is created. The response carries `data.recommendation`.
+
+Deliberate divergence from the web routes: only **pending** recommendations can be approved or rejected (422 "Recommendation has already been reviewed"). The web approve would happily create a second duplicate song for an already-reviewed rec, which a double-tapped or retried mobile request would trigger.
+
+The mobile v1 parity plan is fully shipped — every endpoint in this catalog is live on both `/api/mobile` and `/api/mobile/v1`.
 
 ### Explicitly deferred (web-only)
 
