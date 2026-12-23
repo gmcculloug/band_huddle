@@ -25,6 +25,7 @@ Authorization: Bearer <access_token>
 ```
 
 - Obtain tokens via `POST /api/mobile/auth/token` with `username` and `password` params.
+- `GET /api/mobile/auth/validate` returns `{ valid, user, bands, current_band }` — `bands` carries `[{ id, name, role }]` so JWT-only clients can restore band state after a cold start without touching session routes.
 - Response includes `access_token`, `refresh_token`, `expires_in` (seconds), and `token_type: "Bearer"`.
 - OAuth users obtain tokens via `POST /api/mobile/auth/oauth` with `provider` (`google` or `apple`) and the provider's `id_token` obtained through the native SDK (Sign in with Apple / Google — no webview cookie flows). Optional: `account_creation_code` (first-time registration), `device_id`, `device_type`. The server verifies the ID token against the provider's published JWKS — signature, issuer, audience, expiry — and returns the same response shape as `/auth/token`. Responses: existing linked identity → `200`; invalid/expired/forged provider token → `401`; new identity without a valid account creation code → `403`; verified email matching a password account (link it on the web first) or unverified email collision → `409`. GitHub has no native ID-token flow and is not accepted here.
 - Refresh via `POST /api/mobile/auth/refresh` with `refresh_token` param. Refresh rotates: the response carries a new `refresh_token` and the presented one is revoked — clients must persist the new token on every refresh.

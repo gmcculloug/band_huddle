@@ -330,6 +330,13 @@ class Routes::MobileAPI < Sinatra::Base
         email: current_user.email,
         oauth_provider: current_user.oauth_provider
       },
+      bands: current_user.bands.map { |band|
+        {
+          id: band.id,
+          name: band.name,
+          role: current_user.user_bands.find_by(band: band)&.role || 'member'
+        }
+      },
       current_band: current_band ? {
         id: current_band.id,
         name: current_band.name

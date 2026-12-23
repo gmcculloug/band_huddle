@@ -125,6 +125,21 @@ RSpec.describe 'Mobile API', type: :request do
       expect(body['valid']).to be true
       expect(body['user']['id']).to eq(user.id)
     end
+
+    it 'includes the users bands with roles in the validate response' do
+      band = create(:band, owner: user)
+      member = create(:user)
+      create(:user_band, user: member, band: band, role: 'member')
+
+      get '/api/mobile/auth/validate', { band_id: band.id }, jwt_headers(member)
+
+      expect(last_response.status).to eq(200)
+      body = JSON.parse(last_response.body)
+      expect(body['bands']).to include(
+        'id' => band.id, 'name' => band.name, 'role' => 'member'
+      )
+      expect(body['current_band']).to include('id' => band.id)
+    end
   end
 
   describe 'band context' do
