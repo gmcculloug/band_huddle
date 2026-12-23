@@ -338,6 +338,7 @@ All endpoints follow the rules in this document: `require_api_auth`, client-supp
 | Practices (#29) | `GET /practices?scope=upcoming\|past`, `POST /practices`, `GET /practices/:id`, `PUT /practices/:id`, `DELETE /practices/:id`, `POST /practices/:id/availability`, `POST /practices/:id/finalize`, `POST /practices/:id/reopen` |
 | Calendar (#30) | `GET /calendar?start=&end=`, `GET /blackout_dates?start=&end=`, `POST /blackout_dates`, `POST /blackout_dates/bulk`, `DELETE /blackout_dates/bulk`, `DELETE /blackout_dates/:date` |
 | Bands (#31) | `GET /bands`, `POST /bands`, `GET /bands/:id`, `PUT /bands/:id`, `DELETE /bands/:id`, `POST /bands/:id/members`, `DELETE /bands/:id/members/:user_id`, `PATCH /bands/:id/members/:user_id`, `POST /bands/:id/transfer_ownership`, `POST /bands/:id/copy_songs` |
+| Band settings (#32) | `PUT /bands/:id/settings/google_calendar`, `POST /bands/:id/google_calendar/test`, `POST /bands/:id/google_calendar/sync`, `PUT /bands/:id/settings/public_schedule`, `PUT /bands/:id/settings/public_songs`, `PUT /bands/:id/settings/social_media` |
 | Sync (#17) | `GET /sync/manifest`, `GET /sync/delta` (tombstone `deletions`, `full_sync_required`, `truncated` → purge + resync) |
 
 #### Setlist write semantics (#27)
@@ -382,7 +383,7 @@ Mirrors `lib/routes/bands.rb`. Every band lookup is membership-scoped (`user_ban
 
 - `GET /bands` — the caller's bands, unpaginated (naturally bounded); `meta.total_count`/`last_modified`.
 - `POST /bands` — `{ name, notes? }`; creates the band + owner membership. Web parity: the user's **first** band becomes `last_selected_band_id` (the client then sends its id as `band_id`). 201 on success; band validations (name presence, global name uniqueness) surface as 422 `details`.
-- `GET /bands/:id` / `PUT /bands/:id` — show/update. Any member can edit (web parity). `PUT` is a full replace of the basic fields like the practice `PUT`: an absent `notes` is cleared. Settings (calendar, public pages, social) are #32.
+- `GET /bands/:id` / `PUT /bands/:id` — show/update. Any member can edit (web parity). `PUT` is a full replace of the basic fields like the practice `PUT`: an absent `notes` is cleared, and likewise for `tip_url`/`tip_text` (they ride the web's basic edit form, so they live here, not in the settings endpoints below). Band payloads carry a `settings` object and the tip fields on every endpoint (see #32).
 - `DELETE /bands/:id` — owner only (403 otherwise); destroys the band and its memberships.
 - `POST /bands/:id/members` — `{ email, role? }` (role defaults to `member`). Web `add_user` parity with email lookup (case-insensitive) instead of username: owner only (403), blank email 422 `details`, unknown email 404, already-a-member 422.
 - `DELETE /bands/:id/members/:user_id` — web `remove_user` rules: members can always remove themselves, only owners remove others (403); owners cannot be removed by others (422); last member and last owner protected (422).
@@ -390,11 +391,23 @@ Mirrors `lib/routes/bands.rb`. Every band lookup is membership-scoped (`user_ban
 - `POST /bands/:id/transfer_ownership` — `{ user_id }`: **adds** an owner (the caller keeps theirs — web parity; there is no swap). Owners only (403); target must be a member (404); already-owner 422.
 - `POST /bands/:id/copy_songs` — `{ source_band_id }`: copies the source band's active songs into this band. Songs are shared records joined per band, so the copy creates `songs_bands` rows rather than duplicating `Song` records (edits propagate to every band sharing the song — same model the song archive/tombstone behavior uses). Already-shared songs are skipped and counted (`copied_count`/`skipped_existing`, idempotent); archived source songs are not copied. The caller must belong to **both** bands (404 otherwise; same-band 422). Each newly shared song is touched so `/sync/delta` reports it to this band's clients — a bare join row does not bump `songs.updated_at`.
 
+#### Band settings semantics (#32)
+
+Mirrors the settings routes in `lib/routes/bands.rb`. Permission gate mirrors the web: **any band member** can configure settings, so the membership-scoped lookup is the whole gate (a non-member band is a 404). Every band payload (list and detail) carries a `settings` object — grouped by area (`google_calendar` / `public_schedule` / `public_songs` / `social_media`), each mirroring its PUT — plus `tip_text`/`tip_url` at the top level; that is the read side, so there is no separate settings GET. `logo_url` is relative to the server root (resolve against the client's base URL); `social_media.links` carries only platforms with a stored link. Every settings PUT returns the updated band detail in `data`.
+
+- `PUT /bands/:id/settings/google_calendar` — `{ google_calendar_enabled, google_calendar_id }`, full replace (checkbox parity: absent/false disables). Calendar ID is required when enabling (422 `details`, web message). External calls go through the Band model methods, which wrap `GoogleCalendarService` — routes never touch the API directly.
+- `POST /bands/:id/google_calendar/test` — `{ calendar_id }`. Tests a candidate ID without saving it: the candidate is temporarily written to the band, tested, and **kept with sync enabled on success** (web parity); restored on failure. The outcome is a 200 `{ success, calendar_name? | error }` payload — blank ID, a failed test, and a service error are all outcomes, not 4xx/5xx. Unlike the web route, a failed test restores `enabled` too (the web leaks `enabled=true` when it restores only the ID).
+- `POST /bands/:id/google_calendar/sync` — no body. Synchronous full-gig sync (no background jobs in this app). 200 outcome payload `{ success, synced_count, total_count, errors }`; "not enabled" and partial syncs are outcomes (`success: false`), not error statuses.
+- `PUT /bands/:id/settings/public_schedule` — `{ enabled, show_band_name, logo_shape?, remove_logo?, logo_data_uri? }`. Booleans are checkbox parity (absent = false); an absent `logo_shape` keeps the current value (web form fallback), an invalid one is 422. The web form uploads multipart; JSON clients send `logo_data_uri` (`data:image/png;base64,...`) — validated image types (JPG/PNG/GIF/WebP) and the 5 MB cap match the web route, with the web's error messages. `remove_logo` deletes the stored file; `logo_data_uri` replaces it (and wins if both are sent, web order).
+- `PUT /bands/:id/settings/public_songs` — `{ enabled }`, checkbox parity.
+- `PUT /bands/:id/settings/social_media` — `{ links: { platform: url } }`, **full replace**: only known platforms (`Band::SOCIAL_MEDIA_PLATFORMS`) are read, absent/blank platforms are removed, and an empty `links` clears everything. Provided URLs must be valid http(s) URLs (web message parity: "Enter a valid http:// or https:// URL for Facebook"); unknown platform keys are ignored.
+
+Settings writes bump `band.updated_at`, which the sync manifest's `last_modified` tracks (band records do not ride `/sync/delta`'s changes sections — clients refresh band state through `GET /bands`).
+
 ### Planned
 
 | Area | Ticket | Endpoints |
 |---|---|---|
-| Band settings | #32 | `PUT /bands/:id/settings/google_calendar`, `POST /bands/:id/google_calendar/test`, `POST /bands/:id/google_calendar/sync`, `PUT /bands/:id/settings/public_schedule`, `PUT /bands/:id/settings/public_songs`, `PUT /bands/:id/settings/social_media` |
 | Profile / account | #33 | `GET /profile`, `PUT /profile`, `POST /profile/change_password` (revokes refresh tokens), `PUT /profile/settings/public`, `GET /profile/slug_availability`, `DELETE /account` (revokes refresh tokens; mirrors web ownership handoff) |
 | Signup | #34 | `POST /auth/signup` — user-entered `account_creation_code`; the creation secret never ships in the app binary |
 | Recommendations | #35 | `GET /song_recommendations?status=`, `POST /song_recommendations/:id/approve`, `POST /song_recommendations/:id/reject` (fan submission stays on the public web) |

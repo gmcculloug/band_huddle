@@ -6,6 +6,9 @@ end
 class Routes::MobileAPI < Sinatra::Base
   configure do
     set :views, File.join(File.dirname(__FILE__), '..', '..', 'views')
+    # Same public directory the web routes mount (public/uploads/band_logos
+    # stores band logos written by the settings endpoints below).
+    set :public_folder, File.expand_path('../../public', __dir__)
   end
 
   helpers ApplicationHelpers
@@ -2636,8 +2639,9 @@ class Routes::MobileAPI < Sinatra::Base
   end
 
   # Update basic fields. Full replace like the practice PUT: an absent
-  # notes is cleared. Settings (calendar, public pages, social) live in
-  # the band-settings ticket (#32). Any member can edit (web parity).
+  # notes is cleared, and likewise for the tip fields (tip_url/tip_text
+  # ride the web's basic edit form, so they live here, not in #32's
+  # settings endpoints). Any member can edit (web parity).
   put '/api/mobile/bands/:id' do
     require_api_auth
     content_type :json
@@ -2645,7 +2649,12 @@ class Routes::MobileAPI < Sinatra::Base
     begin
       band = user_bands.find(params[:id])
 
-      band.assign_attributes(name: params[:name], notes: params[:notes])
+      band.assign_attributes(
+        name: params[:name],
+        notes: params[:notes],
+        tip_url: params[:tip_url],
+        tip_text: params[:tip_text]
+      )
 
       if band.save
         { success: true, data: band_data(band, detail: true) }.to_json
@@ -2950,6 +2959,314 @@ class Routes::MobileAPI < Sinatra::Base
     end
   end
 
+  # ============================================================================
+  # MOBILE BAND SETTINGS API (issue #32)
+  # ============================================================================
+  # Web parity for the settings routes in lib/routes/bands.rb. Permission
+  # gate mirrors the web: any band member can configure settings, so the
+  # membership-scoped user_bands.find lookup is the whole gate (a band the
+  # caller does not belong to is a 404). Google Calendar calls go through
+  # the Band model methods, which wrap GoogleCalendarService in
+  # lib/services/ — routes never touch the external API directly.
+
+  # Full replace of the Google Calendar settings, mirroring the web form:
+  # enabled is checkbox parity (absent/false disables), and a calendar ID
+  # is required when enabled (route-level check with the web's message,
+  # on top of the model's conditional presence validation).
+  put '/api/mobile/bands/:id/settings/google_calendar' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+
+      enabled = truthy_param?(:google_calendar_enabled)
+      calendar_id = params[:google_calendar_id].to_s.strip
+
+      if enabled && calendar_id.blank?
+        status 422
+        return {
+          error: 'Validation failed',
+          details: ['Calendar ID is required when Google Calendar sync is enabled']
+        }.to_json
+      end
+
+      band.assign_attributes(google_calendar_enabled: enabled, google_calendar_id: calendar_id)
+
+      if band.save
+        { success: true, data: band_data(band, detail: true) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: band.errors.full_messages }.to_json
+      end
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to update Google Calendar settings' }.to_json
+    end
+  end
+
+  # Test a candidate calendar ID without saving it permanently: the web
+  # route temporarily writes the candidate onto the band, runs the service
+  # connection test, and restores the original on failure; on success the
+  # candidate is kept and sync is enabled. The test's outcome — including
+  # a blank ID and a service error — is a 200 result payload, not a 4xx:
+  # like the web route, "run a test and report the outcome" is the
+  # contract. (The web route leaks enabled=true on failure because it
+  # only restores the ID; this restores both.)
+  post '/api/mobile/bands/:id/google_calendar/test' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+
+      calendar_id = params[:calendar_id].to_s.strip
+
+      if calendar_id.blank?
+        return { data: { success: false, error: 'Calendar ID is required' } }.to_json
+      end
+
+      original_id = band.google_calendar_id
+      original_enabled = band.google_calendar_enabled?
+      band.update!(google_calendar_id: calendar_id, google_calendar_enabled: true)
+
+      begin
+        result = band.test_google_calendar_connection
+
+        unless result[:success]
+          band.update!(google_calendar_id: original_id, google_calendar_enabled: original_enabled)
+        end
+
+        { data: result }.to_json
+      rescue => e
+        band.update!(google_calendar_id: original_id, google_calendar_enabled: original_enabled)
+        { data: { success: false, error: e.message } }.to_json
+      end
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to test Google Calendar connection' }.to_json
+    end
+  end
+
+  # Trigger a synchronous sync of all gigs to the band's Google Calendar
+  # (no background jobs in this app — the work runs in the request cycle
+  # like the web route). Outcome is a 200 result payload mirroring the
+  # web's JSON contract: "not enabled" and partial syncs are outcomes,
+  # not transport errors.
+  post '/api/mobile/bands/:id/google_calendar/sync' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+
+      unless band.google_calendar_enabled?
+        return { data: {
+          success: false,
+          error: 'Google Calendar sync is not enabled for this band',
+          synced_count: 0,
+          total_count: 0
+        } }.to_json
+      end
+
+      begin
+        result = band.sync_all_gigs_to_google_calendar
+        { data: result }.to_json
+      rescue => e
+        { data: { success: false, error: e.message, synced_count: 0, total_count: 0 } }.to_json
+      end
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to sync Google Calendar' }.to_json
+    end
+  end
+
+  # Full replace of the public schedule page settings, mirroring the web
+  # form. Booleans are checkbox parity (absent = false). logo_shape is
+  # optional: absent keeps the current shape (the web form's fallback);
+  # a provided value must be round or square. The web form uploads the
+  # logo as multipart; JSON clients send a data URI
+  # (data:image/png;base64,...) instead — validated image types and the
+  # 5 MB cap match the web route. remove_logo clears an existing logo;
+  # logo_data_uri replaces it (and wins if both are sent, web order).
+  put '/api/mobile/bands/:id/settings/public_schedule' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+
+      logo_shape = if params[:logo_shape].present?
+                     unless %w[round square].include?(params[:logo_shape].to_s)
+                       status 422
+                       return { error: 'Validation failed', details: ['Logo shape must be round or square'] }.to_json
+                     end
+
+                     params[:logo_shape].to_s
+                   else
+                     band.logo_shape.presence || 'round'
+                   end
+
+      band_updates = {
+        public_schedule_enabled: truthy_param?(:enabled),
+        show_band_name: truthy_param?(:show_band_name),
+        logo_shape: logo_shape
+      }
+
+      if truthy_param?(:remove_logo) && band.logo_filename.present?
+        _delete_band_logo_file(band.logo_filename)
+        band_updates[:logo_filename] = nil
+      end
+
+      if params[:logo_data_uri].present?
+        match = params[:logo_data_uri].to_s.match(/\Adata:image\/(png|jpe?g|gif|webp);base64,([A-Za-z0-9+\/=]+)\z/)
+        logo_error = 'Logo must be an image file (JPG, PNG, GIF, or WebP)'
+
+        if match.nil?
+          status 422
+          return { error: 'Validation failed', details: [logo_error] }.to_json
+        end
+
+        begin
+          logo_bytes = Base64.strict_decode64(match[2])
+        rescue ArgumentError
+          status 422
+          return { error: 'Validation failed', details: [logo_error] }.to_json
+        end
+
+        if logo_bytes.bytesize > 5 * 1024 * 1024
+          status 422
+          return { error: 'Validation failed', details: ['Logo must be smaller than 5 MB'] }.to_json
+        end
+
+        ext = { 'png' => '.png', 'jpg' => '.jpg', 'jpeg' => '.jpg', 'gif' => '.gif', 'webp' => '.webp' }[match[1]]
+        _delete_band_logo_file(band.logo_filename) if band.logo_filename.present?
+        filename = "#{band.id}-#{SecureRandom.hex(8)}#{ext}"
+        dir = File.join(settings.public_folder, 'uploads', 'band_logos')
+        FileUtils.mkdir_p(dir)
+        File.binwrite(File.join(dir, filename), logo_bytes)
+        band_updates[:logo_filename] = filename
+      end
+
+      band.assign_attributes(band_updates)
+
+      if band.save
+        { success: true, data: band_data(band, detail: true) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: band.errors.full_messages }.to_json
+      end
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to update public schedule settings' }.to_json
+    end
+  end
+
+  # Full replace of the public songs page settings (web checkbox parity:
+  # absent enabled = false).
+  put '/api/mobile/bands/:id/settings/public_songs' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+
+      band.assign_attributes(public_songs_enabled: truthy_param?(:enabled))
+
+      if band.save
+        { success: true, data: band_data(band, detail: true) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: band.errors.full_messages }.to_json
+      end
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to update public songs settings' }.to_json
+    end
+  end
+
+  # Full replace of the social media links, mirroring the web form: only
+  # known platforms (Band::SOCIAL_MEDIA_PLATFORMS) are read, blank values
+  # remove the link, and every provided URL must be a valid http(s) URL
+  # (web message parity). Platforms absent from the request are removed —
+  # the web form submits every input, so an empty links hash clears all.
+  put '/api/mobile/bands/:id/settings/social_media' do
+    require_api_auth
+    content_type :json
+
+    begin
+      band = user_bands.find(params[:id])
+
+      submitted = params[:links]
+      unless submitted.is_a?(Hash)
+        status 422
+        return { error: 'Validation failed', details: ['links must be an object of platform URLs'] }.to_json
+      end
+
+      links = Band::SOCIAL_MEDIA_PLATFORMS.each_with_object({}) do |(platform, _label), result|
+        result[platform] = submitted[platform].to_s.strip
+      end
+
+      links.each do |platform, url|
+        next if url.empty?
+
+        begin
+          parsed_url = URI.parse(url)
+        rescue URI::InvalidURIError
+          status 422
+          return {
+            error: 'Validation failed',
+            details: ["Enter a valid http:// or https:// URL for #{Band::SOCIAL_MEDIA_PLATFORMS[platform]}"]
+          }.to_json
+        end
+
+        unless %w[http https].include?(parsed_url.scheme&.downcase) && parsed_url.host.present?
+          status 422
+          return {
+            error: 'Validation failed',
+            details: ["Enter a valid http:// or https:// URL for #{Band::SOCIAL_MEDIA_PLATFORMS[platform]}"]
+          }.to_json
+        end
+      end
+
+      band.assign_attributes(social_media_links: links.reject { |_platform, url| url.empty? })
+
+      if band.save
+        { success: true, data: band_data(band, detail: true) }.to_json
+      else
+        status 422
+        { error: 'Validation failed', details: band.errors.full_messages }.to_json
+      end
+
+    rescue ActiveRecord::RecordNotFound
+      status 404
+      { error: 'Band not found' }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to update social media settings' }.to_json
+    end
+  end
+
   # JSON 404 catch-all for unknown mobile paths. Without it, unmatched
   # requests fall through the Rack stack to the main app and get its HTML
   # 404 page — useless to a native client. This also gives unsupported API
@@ -3091,7 +3408,9 @@ class Routes::MobileAPI < Sinatra::Base
   # payload carries updated_at — the sync manifest tracks band.updated_at,
   # so the client cache can age band records the same way as everything
   # else. `detail` adds the member list; counts are always included so the
-  # band list doubles as a summary.
+  # band list doubles as a summary. Settings (#32) and the tip fields ride
+  # every payload so the read side of the settings endpoints needs no
+  # separate resource.
   def band_data(band, detail: false)
     user_band = current_user.user_bands.find_by(band: band)
 
@@ -3100,16 +3419,45 @@ class Routes::MobileAPI < Sinatra::Base
       name: band.name,
       slug: band.slug,
       notes: band.notes,
+      tip_text: band.tip_text,
+      tip_url: band.tip_url,
       role: user_band&.role || 'member',
       owner_id: band.owner_id,
       created_at: band.created_at.iso8601,
       updated_at: band.updated_at.iso8601,
+      settings: band_settings_data(band),
       counts: band_counts(band)
     }
 
     data[:members] = band.user_bands.includes(:user).map { |ub| member_data(ub) } if detail
 
     data
+  end
+
+  # Settings sub-object of every band payload (issue #32) — the read side
+  # of the band-settings endpoints, grouped by area; each group mirrors
+  # the corresponding PUT. logo_url is relative to the server root (the
+  # client resolves it against its configured base URL) and nil when no
+  # logo is set. social_media carries only platforms with a stored link.
+  def band_settings_data(band)
+    {
+      google_calendar: {
+        enabled: band.google_calendar_enabled?,
+        calendar_id: band.google_calendar_id
+      },
+      public_schedule: {
+        enabled: band.public_schedule_enabled?,
+        show_band_name: band.show_band_name == true,
+        logo_shape: band.logo_shape,
+        logo_url: band.logo_filename.present? ? "/uploads/band_logos/#{band.logo_filename}" : nil
+      },
+      public_songs: {
+        enabled: band.public_songs_enabled?
+      },
+      social_media: {
+        links: band.social_media_links || {}
+      }
+    }
   end
 
   # Per-band counts. Mirrors the sync manifest's count semantics (active
@@ -3134,5 +3482,20 @@ class Routes::MobileAPI < Sinatra::Base
       role: user_band.role,
       joined_at: user_band.created_at.iso8601
     }
+  end
+
+  # Boolean request param. JSON bodies yield true/false, form-encoded
+  # bodies yield 'true'/'false' — accept both (same pattern as the gig
+  # mode and practice-state routes).
+  def truthy_param?(key)
+    params[key] == true || params[key] == 'true'
+  end
+
+  # Delete a stored band logo file from public/uploads/band_logos (web
+  # parity with Routes::Bands#_delete_band_logo). Missing files are a
+  # no-op so remove_logo/replace flows can call it unconditionally.
+  def _delete_band_logo_file(filename)
+    path = File.join(settings.public_folder, 'uploads', 'band_logos', filename)
+    File.delete(path) if File.exist?(path)
   end
 end
