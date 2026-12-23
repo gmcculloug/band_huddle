@@ -16,7 +16,7 @@
 - Refresh tokens are persisted server-side in `refresh_tokens` (jti, device info, `expires_at`, `revoked_at`). Access tokens stay stateless and age out within `JWT_ACCESS_TOKEN_EXPIRY`.
 - Refresh flow rotates: presenting a refresh token revokes it and returns a new `refresh_token` alongside the new access token. A reused (already-rotated) refresh token is rejected with 401.
 - `POST /api/mobile/auth/revoke` accepts a `refresh_token` param (logout this device; idempotent) or `revoke_all=true` with a Bearer access token (logout everywhere / lost-device kill switch).
-- Password change (`/profile/change_password`) revokes all of the user's refresh tokens, forcing mobile re-login.
+- Credential changes invalidate refresh tokens: password change (`/profile/change_password` on the web, `POST /api/mobile/profile/change_password` on mobile) revokes **all** of the user's refresh tokens, forcing every device — including the one that made the change — back through login; access tokens are stateless and simply age out. Account deletion (`DELETE /api/mobile/account`) deletes the rows outright — the `refresh_tokens.user_id` foreign key would otherwise make `user.destroy` raise (the web `/account/delete` never touches them, so web users with mobile logins cannot delete their account at all).
 
 ### 1.3 OAuth Authentication (Google, GitHub, Apple)
 - OAuth state parameters are generated with `SecureRandom.hex(16)` and stored in `session[:oauth_state]`. The callback verifies `params[:state] == session[:oauth_state]` before proceeding. Always include this CSRF check.

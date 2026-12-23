@@ -348,6 +348,209 @@ class Routes::MobileAPI < Sinatra::Base
   end
 
   # ============================================================================
+  # MOBILE PROFILE AND ACCOUNT API (issue #33)
+  # ============================================================================
+  # User-scoped endpoints: no band_id involvement anywhere in this section
+  # (current_band is never consulted). Web parity:
+  # lib/routes/authentication.rb (/profile, /profile/change_password,
+  # /profile/public_profile_settings, /api/check_slug_availability,
+  # /account/delete).
+
+  get '/api/mobile/profile' do
+    require_api_auth
+    content_type :json
+
+    { data: profile_data(current_user), meta: {} }.to_json
+  end
+
+  # Edit the profile fields the web form edits: display name + email. The
+  # web form marks username read-only, so username is not accepted here
+  # either (unlike the web route's params[:user] mass assignment). Full
+  # replace like the mobile band PUT: absent fields are cleared.
+  put '/api/mobile/profile' do
+    require_api_auth
+    content_type :json
+
+    user = current_user
+
+    if user.update(display_name: params[:display_name], email: params[:email])
+      { success: true, data: profile_data(user) }.to_json
+    else
+      status 422
+      { error: 'Validation failed', details: user.errors.full_messages }.to_json
+    end
+  end
+
+  # { current_password, password, password_confirmation }. On success every
+  # refresh token is revoked (JwtService.revoke_all_for_user — same as the
+  # web route), so all devices, this one included, go back through login;
+  # short-lived access tokens simply age out. OAuth-only users have no
+  # password, so the current-password check fails for them, like the web.
+  post '/api/mobile/profile/change_password' do
+    require_api_auth
+    content_type :json
+
+    user = current_user
+
+    unless params[:current_password].present? && params[:password].present?
+      status 400
+      return { error: 'current_password and password are required' }.to_json
+    end
+
+    unless user.authenticate(params[:current_password])
+      status 422
+      return { error: 'Current password is incorrect' }.to_json
+    end
+
+    if params[:password] != params[:password_confirmation]
+      status 422
+      return { error: "New passwords don't match" }.to_json
+    end
+
+    if user.update(password: params[:password])
+      require_relative '../services/jwt_service'
+      JwtService.revoke_all_for_user(user)
+
+      { success: true, data: profile_data(user) }.to_json
+    else
+      status 422
+      { error: 'Validation failed', details: user.errors.full_messages }.to_json
+    end
+  end
+
+  # Public profile settings (web /profile/public_profile_settings parity):
+  # { public_profile_enabled, slug? }. The enabled flag is checkbox parity
+  # (JSON true/false, or 'true'/'1' from form clients). A blank or absent
+  # slug keeps the current one — the web route only assigns a slug when
+  # the field is submitted non-blank, so there is no way to clear a slug
+  # here, same as the web.
+  put '/api/mobile/profile/settings/public' do
+    require_api_auth
+    content_type :json
+
+    user = current_user
+    enabled = [true, 'true', '1'].include?(params[:public_profile_enabled])
+    slug = params[:slug].to_s.strip
+
+    begin
+      if slug.empty?
+        user.update!(public_profile_enabled: enabled)
+      else
+        unique_slug = user.ensure_slug_uniqueness(slug.downcase)
+
+        if unique_slug.blank?
+          status 422
+          return { error: 'Invalid slug: must contain at least one letter or number' }.to_json
+        end
+
+        user.update!(public_profile_enabled: enabled, slug: unique_slug)
+      end
+
+      { success: true, data: profile_data(user.reload) }.to_json
+    rescue ActiveRecord::RecordInvalid => e
+      status 422
+      { error: 'Validation failed', details: e.record.errors.full_messages }.to_json
+    end
+  end
+
+  # Mirrors the web's GET /api/check_slug_availability: parameterize the
+  # requested slug exactly like the save path does, then report whether
+  # another user holds it (the caller's own slug counts as available).
+  get '/api/mobile/profile/slug_availability' do
+    require_api_auth
+    content_type :json
+
+    slug = params[:slug].to_s
+
+    if slug.strip.empty?
+      return { data: { available: false, message: 'Slug cannot be empty' }, meta: {} }.to_json
+    end
+
+    parameterized_slug = slug.strip.parameterize
+
+    if parameterized_slug.empty?
+      return { data: { available: false, message: 'Slug must contain at least one letter or number' }, meta: {} }.to_json
+    end
+
+    taken = User.where(slug: parameterized_slug).where.not(id: current_user.id).exists?
+
+    if taken
+      { data: { available: false, message: 'This URL is already taken' }, meta: {} }.to_json
+    else
+      { data: { available: true, message: 'This URL is available', slug: parameterized_slug }, meta: {} }.to_json
+    end
+  end
+
+  # { password } for password users; OAuth users skip the password check,
+  # like the web. Mirrors the web ownership handoff: owned bands with other
+  # members are handed to a surviving owner (the first member is promoted
+  # when no other owner remains), owned bands with no members are destroyed,
+  # and memberships are removed. Two fixes over the web route: owner_id is
+  # repointed to a surviving owner in every hand-off case (the web only
+  # repoints on promotion, so its bands.owner_id foreign key blocks
+  # deletion whenever a co-owner remains), and the user's refresh tokens
+  # are deleted on the way out — revocation alone would leave rows whose
+  # user_id foreign key makes user.destroy raise, so web users with mobile
+  # logins currently cannot delete their account at all.
+  delete '/api/mobile/account' do
+    require_api_auth
+    content_type :json
+
+    user = current_user
+
+    if user.password_user?
+      unless user.authenticate(params[:password])
+        status 422
+        return { error: 'Incorrect password. Please try again.' }.to_json
+      end
+    end
+
+    begin
+      # Clear the band reference first: destroying an owned band would
+      # otherwise trip the users.last_selected_band_id foreign key.
+      user.update(last_selected_band_id: nil)
+
+      user.user_bands.where(role: 'owner').each do |user_band|
+        band = user_band.band
+        other_members = band.users.where.not(id: user.id)
+
+        if other_members.any?
+          # Hand off to a surviving owner: promote the first member when no
+          # other owner remains; when one does, repoint the legacy owner_id
+          # column at them — the web route skips that repoint, so the
+          # bands.owner_id foreign key makes user.destroy raise and co-owned
+          # bands block web account deletion entirely.
+          surviving_owners = band.owners.where.not(id: user.id)
+          if surviving_owners.empty?
+            first_member = other_members.first
+            member_user_band = UserBand.find_by(band: band, user: first_member)
+            if member_user_band
+              member_user_band.update!(role: 'owner')
+              band.update_column(:owner_id, first_member.id)
+            end
+          else
+            band.update_column(:owner_id, surviving_owners.first.id)
+          end
+        else
+          band.users.clear
+          band.destroy
+        end
+      end
+
+      user.user_bands.destroy_all
+
+      RefreshToken.where(user_id: user.id).delete_all
+
+      user.destroy
+
+      { success: true, data: { id: user.id, deleted: true } }.to_json
+    rescue => e
+      status 500
+      { error: 'Failed to delete account. Please try again or contact support.' }.to_json
+    end
+  end
+
+  # ============================================================================
   # MOBILE GIGS API
   # ============================================================================
 
@@ -3481,6 +3684,26 @@ class Routes::MobileAPI < Sinatra::Base
       email: user.email,
       role: user_band.role,
       joined_at: user_band.created_at.iso8601
+    }
+  end
+
+  # Profile payload shared by the mobile profile/account endpoints (issue
+  # #33). User-scoped — no band data. `has_password` tells the client which
+  # credential surface applies (OAuth-only users cannot change a password).
+  def profile_data(user)
+    {
+      id: user.id,
+      username: user.username,
+      display_name: user.display_name,
+      email: user.email,
+      oauth_provider: user.oauth_provider,
+      has_password: user.password_user?,
+      public_profile: {
+        enabled: user.public_profile_enabled?,
+        slug: user.slug
+      },
+      created_at: user.created_at.iso8601,
+      updated_at: user.updated_at.iso8601
     }
   end
 

@@ -339,6 +339,7 @@ All endpoints follow the rules in this document: `require_api_auth`, client-supp
 | Calendar (#30) | `GET /calendar?start=&end=`, `GET /blackout_dates?start=&end=`, `POST /blackout_dates`, `POST /blackout_dates/bulk`, `DELETE /blackout_dates/bulk`, `DELETE /blackout_dates/:date` |
 | Bands (#31) | `GET /bands`, `POST /bands`, `GET /bands/:id`, `PUT /bands/:id`, `DELETE /bands/:id`, `POST /bands/:id/members`, `DELETE /bands/:id/members/:user_id`, `PATCH /bands/:id/members/:user_id`, `POST /bands/:id/transfer_ownership`, `POST /bands/:id/copy_songs` |
 | Band settings (#32) | `PUT /bands/:id/settings/google_calendar`, `POST /bands/:id/google_calendar/test`, `POST /bands/:id/google_calendar/sync`, `PUT /bands/:id/settings/public_schedule`, `PUT /bands/:id/settings/public_songs`, `PUT /bands/:id/settings/social_media` |
+| Profile / account (#33) | `GET /profile`, `PUT /profile`, `POST /profile/change_password`, `PUT /profile/settings/public`, `GET /profile/slug_availability`, `DELETE /account` |
 | Sync (#17) | `GET /sync/manifest`, `GET /sync/delta` (tombstone `deletions`, `full_sync_required`, `truncated` → purge + resync) |
 
 #### Setlist write semantics (#27)
@@ -404,11 +405,21 @@ Mirrors the settings routes in `lib/routes/bands.rb`. Permission gate mirrors th
 
 Settings writes bump `band.updated_at`, which the sync manifest's `last_modified` tracks (band records do not ride `/sync/delta`'s changes sections — clients refresh band state through `GET /bands`).
 
+#### Profile and account semantics (#33)
+
+User-scoped — no `band_id` anywhere in this group (band context is never consulted). Web parity: `lib/routes/authentication.rb`. The profile payload carries `username` (read-only — `PUT` only assigns `display_name`/`email`, like the web form; unlike the web route's `params[:user]` mass assignment), `oauth_provider`, `has_password` (OAuth-only clients hide the password-change UI), and the `public_profile` group (`enabled`/`slug`).
+
+- `GET /profile` — the caller's profile; `{ data:, meta: {} }`.
+- `PUT /profile` — `{ display_name, email }`, full replace (absent fields are cleared, like the band PUT). Web-form validations (display name presence/length, email format/uniqueness) surface as 422 `details`.
+- `POST /profile/change_password` — `{ current_password, password, password_confirmation }` (400 when `current_password`/`password` are missing; 422 on wrong current password, mismatched confirmation, or a policy failure). On success **every refresh token is revoked** — all devices, including the calling one, go back through login; short-lived access tokens simply age out. Same rule as the web route, and deliberate: a credential change invalidates stored credentials everywhere (see docs/security-guidelines.md §1.2).
+- `PUT /profile/settings/public` — `{ public_profile_enabled, slug? }`. Checkbox parity (`true`/`'true'`/`'1'`); a blank or absent `slug` keeps the current one (web parity — there is no way to clear a slug). Taken slugs are de-duplicated like the web (`ensure_slug_uniqueness`); a slug with no letters or digits is 422.
+- `GET /profile/slug_availability?slug=` — mirrors the web's `/api/check_slug_availability`: parameterizes the request exactly like the save path and reports availability against other users (the caller's own slug counts as available). Every outcome is a 200 with `{ available, message, slug? }` in `data`.
+- `DELETE /account` — `{ password }` for password users (422 on a wrong one); OAuth-only users skip the check (web parity). Mirrors the web ownership handoff: owned bands with other members are handed to a surviving owner (the first member is promoted when no other owner remains), empty owned bands are destroyed, and memberships are removed. Two fixes over the web route: `owner_id` is repointed to a surviving owner in **every** hand-off case (the web only repoints on promotion, so its `bands.owner_id` foreign key makes `user.destroy` raise whenever a co-owner remains — co-owned bands block web account deletion entirely), and the user's refresh tokens are deleted on the way out (revocation alone leaves rows whose `user_id` FK blocks `user.destroy`, so web users with mobile logins cannot delete their account at all).
+
 ### Planned
 
 | Area | Ticket | Endpoints |
 |---|---|---|
-| Profile / account | #33 | `GET /profile`, `PUT /profile`, `POST /profile/change_password` (revokes refresh tokens), `PUT /profile/settings/public`, `GET /profile/slug_availability`, `DELETE /account` (revokes refresh tokens; mirrors web ownership handoff) |
 | Signup | #34 | `POST /auth/signup` — user-entered `account_creation_code`; the creation secret never ships in the app binary |
 | Recommendations | #35 | `GET /song_recommendations?status=`, `POST /song_recommendations/:id/approve`, `POST /song_recommendations/:id/reject` (fan submission stays on the public web) |
 
