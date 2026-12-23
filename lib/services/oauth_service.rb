@@ -472,6 +472,29 @@ class OauthService
       PROVIDERS.keys.select { |provider| provider_configured?(provider) }
     end
 
+    # Public because the mobile signup endpoint (POST /api/mobile/auth/signup,
+    # issue #34) derives usernames from the user-entered name exactly the way
+    # create_user_with_oauth derives them from the provider name.
+    # Generate unique username
+    def generate_unique_username(base_username)
+      # Clean up username (only alphanumeric and underscore)
+      clean_base = base_username.to_s.gsub(/[^a-zA-Z0-9_]/, '_').downcase
+
+      # Ensure it's not empty
+      clean_base = 'user' if clean_base.empty?
+
+      # Find unique username
+      username = clean_base
+      counter = 1
+
+      while User.exists?(username: username)
+        username = "#{clean_base}_#{counter}"
+        counter += 1
+      end
+
+      username
+    end
+
     private
 
     # Decode and fully verify a provider ID token against the provider's
@@ -644,26 +667,6 @@ class OauthService
       end
 
       raise e
-    end
-
-    # Generate unique username
-    def generate_unique_username(base_username)
-      # Clean up username (only alphanumeric and underscore)
-      clean_base = base_username.to_s.gsub(/[^a-zA-Z0-9_]/, '_').downcase
-
-      # Ensure it's not empty
-      clean_base = 'user' if clean_base.empty?
-
-      # Find unique username
-      username = clean_base
-      counter = 1
-
-      while User.exists?(username: username)
-        username = "#{clean_base}_#{counter}"
-        counter += 1
-      end
-
-      username
     end
 
     # Fetch the user's verified email addresses from GitHub. The /user

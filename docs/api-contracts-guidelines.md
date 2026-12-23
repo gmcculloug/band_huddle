@@ -330,6 +330,7 @@ All endpoints follow the rules in this document: `require_api_auth`, client-supp
 | Area | Endpoints |
 |---|---|
 | Auth (#14–#16) | `POST /auth/token`, `POST /auth/oauth`, `POST /auth/refresh`, `POST /auth/revoke`, `GET /auth/validate` |
+| Signup (#34) | `POST /auth/signup` |
 | Gigs | `GET /gigs`, `GET /gigs/:id`, `POST /gigs`, `PUT /gigs/:id`, `DELETE /gigs/:id` |
 | Setlists (#27) | `POST /gigs/:id/songs`, `DELETE /gigs/:id/songs/:gig_song_id`, `POST /gigs/:id/songs/reorder`, `PATCH /gigs/:id/songs/:gig_song_id/transition`, `POST /gigs/:id/setlist/copy_from` |
 | Gig Mode (#21) | `GET /gigs/:id/gig_mode`, `GET /gigs/:id/live_updates`, `GET /gigs/:id/navigation`, `POST /gigs/:gig_id/songs/:song_id/practice_state` |
@@ -416,11 +417,14 @@ User-scoped — no `band_id` anywhere in this group (band context is never consu
 - `GET /profile/slug_availability?slug=` — mirrors the web's `/api/check_slug_availability`: parameterizes the request exactly like the save path and reports availability against other users (the caller's own slug counts as available). Every outcome is a 200 with `{ available, message, slug? }` in `data`.
 - `DELETE /account` — `{ password }` for password users (422 on a wrong one); OAuth-only users skip the check (web parity). Mirrors the web ownership handoff: owned bands with other members are handed to a surviving owner (the first member is promoted when no other owner remains), empty owned bands are destroyed, and memberships are removed. Two fixes over the web route: `owner_id` is repointed to a surviving owner in **every** hand-off case (the web only repoints on promotion, so its `bands.owner_id` foreign key makes `user.destroy` raise whenever a co-owner remains — co-owned bands block web account deletion entirely), and the user's refresh tokens are deleted on the way out (revocation alone leaves rows whose `user_id` FK blocks `user.destroy`, so web users with mobile logins cannot delete their account at all).
 
+#### Signup semantics (#34)
+
+`POST /auth/signup` — `{ name, email?, password, password_confirmation, account_creation_code }`. The credential twin of the OAuth exchange: same account rules (wrong/missing code → 403 with the web's message; existing email → 409, case-insensitive — same lookup the OAuth flow uses), and the same token-pair response as `POST /auth/token` (a brand-new user lands in an empty band list without touching the web). The creation code is **user-entered** — `BAND_HUDDLE_ACCT_CREATION_SECRET` never ships inside the app binary. There is no username field: the username is derived from `name` exactly the way the OAuth flow derives it from the provider name (`OauthService.generate_unique_username` — normalized to `[a-z0-9_]`, `_N` suffix on collision). Password policy mirrors web signup (6+ characters, confirmation must match); a blank email is allowed (web `/signup` parity). Throttled like login but keyed to the fixed `signup` username — there is no account to key on pre-registration, and the shared key makes failed creation-code attempts count globally, blunting distributed guessing of the shared secret. Validation failures are 422 `details` and do **not** count toward the throttle.
+
 ### Planned
 
 | Area | Ticket | Endpoints |
 |---|---|---|
-| Signup | #34 | `POST /auth/signup` — user-entered `account_creation_code`; the creation secret never ships in the app binary |
 | Recommendations | #35 | `GET /song_recommendations?status=`, `POST /song_recommendations/:id/approve`, `POST /song_recommendations/:id/reject` (fan submission stays on the public web) |
 
 ### Explicitly deferred (web-only)

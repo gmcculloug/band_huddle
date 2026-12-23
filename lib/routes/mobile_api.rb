@@ -266,6 +266,95 @@ class Routes::MobileAPI < Sinatra::Base
     }.to_json
   end
 
+  # Email/password registration for native clients (issue #34) — the
+  # credential twin of the OAuth signup path above. Mirrors the web's
+  # /signup gate: registration requires the account creation code, which
+  # the user types (BAND_HUDDLE_ACCT_CREATION_SECRET must never ship
+  # inside the app binary). There is no username field on mobile: the
+  # username is derived from the submitted name exactly the way the OAuth
+  # flow derives it from the provider name
+  # (OauthService.generate_unique_username), appending _N when the
+  # normalized name collides. Account rules mirror the OAuth endpoint:
+  # wrong/missing code -> 403, existing email -> 409 (case-insensitive
+  # match, same as the User model's uniqueness check).
+  #
+  # Success returns the same token-pair shape as POST /auth/token.
+  # Throttled per IP like login (the username throttle key is fixed to
+  # 'signup': there is no account to key on yet, so failed code attempts
+  # count globally — that key protects the shared secret from distributed
+  # guessing). Validation failures (mismatched confirmation, short
+  # password) are client errors and do not count toward the throttle.
+  post '/api/mobile/auth/signup' do
+    content_type :json
+
+    client_ip = request.ip
+    throttle_key = 'signup'
+
+    if (retry_secs = LoginAttempt.retry_after(throttle_key, client_ip))
+      status 429
+      response.headers['Retry-After'] = retry_secs.to_s
+      return { success: false, error: 'Too many signup attempts. Please try again later.' }.to_json
+    end
+
+    name = params[:name].to_s.strip
+    email = params[:email].to_s.strip
+    password = params[:password]
+    code = params[:account_creation_code]
+
+    if name.empty? || password.blank?
+      status 400
+      return { success: false, error: 'Name and password are required' }.to_json
+    end
+
+    # Account creation code gate (web /signup + OAuth signup parity).
+    begin
+      unless OauthService.validate_account_creation_code(code)
+        LoginAttempt.record!(username: throttle_key, ip_address: client_ip,
+                             user_agent: request.user_agent, successful: false)
+        status 403
+        return { success: false, error: 'Invalid account creation code. Please check your code and try again.' }.to_json
+      end
+    rescue => e
+      LoginAttempt.record!(username: throttle_key, ip_address: client_ip,
+                           user_agent: request.user_agent, successful: false)
+      status 403
+      return { success: false, error: e.message }.to_json
+    end
+
+    # An account already holding this email makes a new one impossible —
+    # answer 409 up front instead of failing the uniqueness validation.
+    if email.present? && OauthService.find_user_by_email(email)
+      status 409
+      return { success: false, error: 'An account with this email already exists' }.to_json
+    end
+
+    if password != params[:password_confirmation]
+      status 422
+      return { success: false, error: "Passwords don't match" }.to_json
+    end
+
+    user = User.new(
+      username: OauthService.generate_unique_username(name),
+      email: email.presence,
+      password: password
+    )
+
+    if user.save
+      LoginAttempt.record!(username: throttle_key, ip_address: client_ip,
+                           user_agent: request.user_agent, successful: true)
+
+      device_info = {
+        device_type: params[:device_type] || 'mobile',
+        device_id: params[:device_id]
+      }.compact
+
+      { success: true, data: mobile_login_payload(user, device_info) }.to_json
+    else
+      status 422
+      { success: false, error: 'Validation failed', details: user.errors.full_messages }.to_json
+    end
+  end
+
   # Refresh JWT access token
   post '/api/mobile/auth/refresh' do
     content_type :json

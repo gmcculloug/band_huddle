@@ -157,7 +157,7 @@ allowed_band_ids = current_user.bands.where(id: provided_band_ids).pluck(:id)
 
 ## 8. Account Lockout
 
-Login throttling is DB-backed via the `LoginAttempt` model (`login_attempts` table). On every attempt against `POST /login`, `POST /api/auth/login`, and `POST /api/mobile/auth/token`:
+Login throttling is DB-backed via the `LoginAttempt` model (`login_attempts` table). On every attempt against `POST /login`, `POST /api/auth/login`, `POST /api/mobile/auth/token`, `POST /api/mobile/auth/oauth` (keyed `oauth:<provider>`), and `POST /api/mobile/auth/signup` (keyed to the fixed username `signup` — there is no account to key on pre-registration, and the shared key makes failed creation-code attempts count globally across IPs, blunting distributed guessing of the shared secret):
 
 1. Check `LoginAttempt.retry_after(params[:username], request.ip)` **before** authenticating. If it returns seconds, respond **429** with a `Retry-After` header — JSON error for the API routes, the login page with an error for the web route.
 2. Record the outcome with `LoginAttempt.record!` after authenticating, on both success and failure.
@@ -170,6 +170,7 @@ Limits (constants on `LoginAttempt`, window-based — failures age out, nothing 
 Notes:
 
 - Usernames are stored downcased; throttle checks use the downcased param, matching the case-insensitive user lookup.
+- The mobile signup endpoint records only creation-code failures toward the throttle; password/email validation failures are client errors and do not count.
 - Successful attempts are recorded (audit trail) but do not count toward limits.
 - Rows older than 24 hours are pruned opportunistically (5% chance per recorded attempt) — the app has no background jobs.
 - The `users` table lockout columns (`failed_attempts_count`, `last_failed_attempt_at`, `locked_at`) remain unused. Per-window throttling was chosen over hard account lockout to avoid attacker-induced lockout DoS on legitimate users. Prefer `LoginAttempt` over those columns unless permanent lockout becomes a requirement.
