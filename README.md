@@ -32,6 +32,7 @@ This will:
 The application requires certain environment variables to be set for security and functionality:
 
 - **SESSION_SECRET**: A secure random string for session encryption (at least 64 characters)
+- **JWT_SECRET**: A secure random string for signing mobile API JWTs (at least 32 characters)
 - **BAND_HUDDLE_ACCT_CREATION_SECRET**: An account creation code required for new user registration
 - **GOOGLE_SERVICE_ACCOUNT_JSON**: JSON credentials for Google Calendar integration (optional)
 
