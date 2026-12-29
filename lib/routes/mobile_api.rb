@@ -1545,6 +1545,65 @@ class Routes::MobileAPI < Sinatra::Base
     end
   end
 
+  # Full song library in one response — the offline cache's data source.
+  # The paginated list omits lyrics (they live in the detail endpoint), so a
+  # client pulling the whole library for offline use would otherwise need
+  # one request per song. This returns every unarchived song in the current
+  # band with the exact shape of GET /api/mobile/songs/:id, ordered by title
+  # like the list endpoint. Defined before the :id route so Sinatra doesn't
+  # match "library" as an id.
+  get '/api/mobile/songs/library' do
+    require_api_auth
+    content_type :json
+
+    unless current_band
+      status 400
+      return { error: 'No band selected' }.to_json
+    end
+
+    begin
+      songs = filter_by_current_band(Song).where(archived: false).includes(:song_bands).order(:title)
+
+      songs_data = songs.map do |song|
+        # Practice state for the current band (includes above avoids N+1)
+        songs_band = song.song_bands.find { |sb| sb.band_id == current_band.id }
+
+        {
+          id: song.id,
+          title: song.title,
+          artist: song.artist,
+          key: song.key,
+          original_key: song.original_key,
+          tempo: song.tempo,
+          duration: song.duration,
+          genre: song.genre,
+          year: song.year,
+          album: song.album,
+          url: song.url,
+          notes: song.notes,
+          lyrics: song.lyrics,
+          practice_state: songs_band&.practice_state || false,
+          practice_state_updated_at: songs_band&.practice_state_updated_at&.iso8601,
+          archived: song.archived,
+          created_at: song.created_at.iso8601,
+          updated_at: song.updated_at.iso8601
+        }
+      end
+
+      {
+        data: songs_data,
+        meta: {
+          total_count: songs_data.size,
+          last_modified: songs.maximum(:updated_at)&.iso8601
+        }
+      }.to_json
+
+    rescue => e
+      status 500
+      { error: 'Failed to fetch song library' }.to_json
+    end
+  end
+
   # Get detailed song data
   get '/api/mobile/songs/:id' do
     require_api_auth

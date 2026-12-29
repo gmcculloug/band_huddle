@@ -160,6 +160,7 @@ Pagination is used only on mobile API list endpoints (`/api/mobile/gigs`, `/api/
 - Use `limit`/`offset` for pagination (not cursor-based).
 - Include `last_modified` in meta from `maximum(:updated_at)`.
 - Session API endpoints (`/api/*`) do not paginate; they return full collections.
+- `GET /api/mobile/v1/songs/library` is deliberately unpaginated like the session collections: it exists so mobile clients can pull the entire library (lyrics included, which the paginated list omits) for offline caching in a single request. A band's library is a bounded collection; it carries `total_count` and `last_modified` in meta but no `page`/`per_page`/`total_pages`.
 
 ## 7. Delta-Sync Endpoints
 
@@ -334,7 +335,7 @@ All endpoints follow the rules in this document: `require_api_auth`, client-supp
 | Gigs | `GET /gigs`, `GET /gigs/:id`, `POST /gigs`, `PUT /gigs/:id`, `DELETE /gigs/:id` |
 | Setlists (#27) | `POST /gigs/:id/songs`, `DELETE /gigs/:id/songs/:gig_song_id`, `POST /gigs/:id/songs/reorder`, `PATCH /gigs/:id/songs/:gig_song_id/transition`, `POST /gigs/:id/setlist/copy_from` |
 | Gig Mode (#21) | `GET /gigs/:id/gig_mode`, `GET /gigs/:id/live_updates`, `GET /gigs/:id/navigation`, `POST /gigs/:gig_id/songs/:song_id/practice_state` |
-| Songs | `GET /songs`, `GET /songs/:id`, `POST /songs`, `PUT /songs/:id` |
+| Songs | `GET /songs`, `GET /songs/library`, `GET /songs/:id`, `POST /songs`, `PUT /songs/:id` |
 | Recommendations (#35) | `GET /song_recommendations`, `POST /song_recommendations/:id/approve`, `POST /song_recommendations/:id/reject` |
 | Venues | `GET /venues`, `GET /venues/:id`, `POST /venues`, `PUT /venues/:id`, `POST /venues/:id/archive`, `POST /venues/:id/unarchive`, `DELETE /venues/:id` |
 | Practices (#29) | `GET /practices?scope=upcoming\|past`, `POST /practices`, `GET /practices/:id`, `PUT /practices/:id`, `DELETE /practices/:id`, `POST /practices/:id/availability`, `POST /practices/:id/finalize`, `POST /practices/:id/reopen` |

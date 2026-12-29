@@ -279,6 +279,27 @@ RSpec.describe 'Mobile API CRUD', type: :request do
       expect(data['archived']).to be false
     end
 
+    it 'returns the whole library with lyrics for offline caching' do
+      first = create(:song, title: 'Alpha Anthem', lyrics: 'A lyrics')
+      second = create(:song, title: 'Beta Ballad', lyrics: 'B lyrics')
+      archived = create(:song, title: 'Gamma Ghost', archived: true)
+      theirs = create(:song, title: 'Their song', lyrics: 'Not ours')
+      band.songs << first
+      band.songs << second
+      band.songs << archived
+      other_band.songs << theirs
+
+      get '/api/mobile/songs/library', { band_id: band.id }, auth_headers
+
+      expect(last_response.status).to eq(200)
+      body = JSON.parse(last_response.body)
+      expect(body['data'].map { |s| s['title'] }).to eq(['Alpha Anthem', 'Beta Ballad'])
+      expect(body['data'].map { |s| s['lyrics'] }).to eq(['A lyrics', 'B lyrics'])
+      expect(body['data'].map { |s| s['id'] }).not_to include(theirs.id)
+      expect(body['meta']['total_count']).to eq(2)
+      expect(body['meta']['last_modified']).to be_present
+    end
+
     it "404s on another band's song" do
       theirs = create(:song, title: 'Their song')
       other_band.songs << theirs
