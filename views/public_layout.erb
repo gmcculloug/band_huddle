@@ -8,6 +8,12 @@
     <% if @band&.logo_filename.present? %>
         <link rel="preload" as="image" href="/uploads/band_logos/<%= @band.logo_filename %>">
     <% end %>
+
+    <!-- Favicon -->
+    <link rel="icon" href="/favicon-32x32.png" sizes="32x32" type="image/png">
+    <link rel="icon" href="/favicon-16x16.png" sizes="16x16" type="image/png">
+    <link rel="shortcut icon" href="/favicon.ico">
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
     <style>
         * {
             box-sizing: border-box;
@@ -679,7 +685,7 @@
         <% end %>
         <%= yield %>
         <div class="powered-by">
-            Powered by <a href="/">Band Huddle</a>
+            <img src="/assets/band-huddle-logo.png" alt="" width="20" height="20" style="vertical-align: -4px; margin-right: 4px; border-radius: 4px;"> Powered by <a href="/">Band Huddle</a>
         </div>
     </div>
     <script nonce="<%= csp_nonce %>">

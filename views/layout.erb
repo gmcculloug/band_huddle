@@ -79,6 +79,17 @@
             margin: 0;
             text-align: center;
             grid-column: 2;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .header h1 .app-logo {
+            height: 48px;
+            width: 48px;
+            flex-shrink: 0;
+            margin-right: 12px;
+            border-radius: 8px;
         }
         
         .band-section {
@@ -1729,7 +1740,7 @@
     <div class="container">
         <header class="header" role="banner">
             <div class="header-top">
-                <h1>Band Huddle</h1>
+                <h1><img src="/assets/band-huddle-logo.png" alt="" class="app-logo" width="48" height="48"> Band Huddle</h1>
                 <% if logged_in? %>
                     <div class="user-controls">
                         <div class="band-section">
